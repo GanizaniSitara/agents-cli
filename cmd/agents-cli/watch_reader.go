@@ -51,6 +51,10 @@ func watchScreenCacheLifetime(hwnd, foreground uintptr) time.Duration {
 	return 3 * time.Second
 }
 
+func watchScreenDirty(sample watchSample, dirty map[uintptr]bool) bool {
+	return dirty[sample.HWND] || dirty[sample.ConsoleHWND]
+}
+
 func watchPreferRead(sessions []Session, pid uint32) []Session {
 	for i, s := range sessions {
 		if pid != 0 && s.PID == pid && i > 0 {
