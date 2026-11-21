@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,13 +17,25 @@ type subscriptionConfig struct {
 	Binary     string `json:"binary"`
 	Generation int64  `json:"generation"`
 }
+
+// A feed ID is local to a watcher. The map key (root PID) and these
+// fields identify the same actionable stop when discovery rebuilds the feed.
+type deliveredStop struct {
+	RootStarted    string
+	AgentPID       uint32
+	Phase          string
+	Signature      string
+	Completion     string
+	WatcherStarted string
+}
 type subscriptionState struct {
-	Generation int64  `json:"generation"`
-	Watcher    uint32 `json:"watcher"`
-	Started    string `json:"watcher_started"`
-	Cursor     uint64 `json:"cursor"`
-	Delivered  int    `json:"delivered"`
-	Status     string `json:"status"`
+	DeliveredStops map[uint32]deliveredStop `json:"delivered_stops,omitempty"`
+	Generation     int64                    `json:"generation"`
+	Watcher        uint32                   `json:"watcher"`
+	Started        string                   `json:"watcher_started"`
+	Cursor         uint64                   `json:"cursor"`
+	Delivered      int                      `json:"delivered"`
+	Status         string                   `json:"status"`
 }
 
 func subscriptionWrite(path string, value any) error {
@@ -156,14 +169,15 @@ func (a *watchApp) runMasterSubscription(interval time.Duration, wake func(strin
 		if attached != cfg.Generation {
 			cursor := f.next
 			if state.Generation == cfg.Generation {
-				cursor = f.baseline
+				cursor = 0
 				if state.Watcher == uint32(os.Getpid()) && state.Started == a.started {
 					cursor = state.Cursor
 				}
 			} else {
-				state.Delivered = 0
+				state = subscriptionState{}
 			}
-			state = subscriptionState{cfg.Generation, uint32(os.Getpid()), a.started, cursor, state.Delivered, "listening"}
+			state.Generation, state.Watcher, state.Started = cfg.Generation, uint32(os.Getpid()), a.started
+			state.Cursor, state.Status = cursor, "listening"
 			for pid, stop := range f.current {
 				if stop.event.ReadOnly && stop.event.ID <= cursor && stop.event.Session.MasterCompletion != "" {
 					mirrors[pid] = completedMirror{stop.event.Session.RootStarted, stop.event.Session.MasterCompletion}
@@ -212,6 +226,23 @@ func (a *watchApp) runMasterSubscription(interval time.Duration, wake func(strin
 		if moreErr != nil {
 			allowed = false
 			reason = "expired"
+		}
+		key := deliveredStop{RootStarted: s.RootStarted, AgentPID: s.AgentPID, Phase: s.Phase, Signature: s.Signature, Completion: s.MasterCompletion, WatcherStarted: a.started}
+		previous, recorded := state.DeliveredStops[s.PID]
+		if recorded && previous.WatcherStarted != a.started {
+			previous.WatcherStarted = a.started
+			if previous == key {
+				allowed = false
+				reason = "previously-dispatched"
+			}
+		}
+		if allowed || reason == "previously-dispatched" {
+			// Keep state untouched until the atomic file replacement succeeds.
+			next.DeliveredStops = maps.Clone(state.DeliveredStops)
+			if next.DeliveredStops == nil {
+				next.DeliveredStops = map[uint32]deliveredStop{}
+			}
+			next.DeliveredStops[s.PID] = key
 		}
 		if allowed {
 			next.Status = "dispatch pending confirmation"
