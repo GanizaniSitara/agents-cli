@@ -249,8 +249,9 @@ func hasCommandFlag(cmd, flag string) bool {
 // line is lower-cased.
 func classify(p *proc) string {
 	switch {
-	case p.Name == "cmd.exe" && strings.Contains(p.Cmd, "claude-console-filter.exe"):
-		// The real Claude child supplies the agent PID and session identity.
+	case p.Name == "cmd.exe":
+		// Package paths in a launch command describe its child. The shell
+		// can own the console, but only the child supplies the agent PID.
 		return ""
 	case p.Name == "claude.exe", strings.Contains(p.Cmd, `@anthropic-ai\claude-code`):
 		// Daemon and pty-host processes are infrastructure, not sessions.

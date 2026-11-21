@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseArgsMixedOrder(t *testing.T) {
@@ -158,5 +159,29 @@ func TestResolve(t *testing.T) {
 	}
 	if _, err := resolve("codex", sessions); err == nil || !strings.Contains(err.Error(), "ambiguous") {
 		t.Fatalf("expected ambiguity error, got %v", err)
+	}
+}
+
+func TestCmdWrapperCannotShadowAgent(t *testing.T) {
+	for tool, script := range map[string]string{
+		"qwen":     `c:\npm\@qwen-code\qwen-code\cli.js`,
+		"codex":    `c:\npm\@openai\codex\bin\codex.js`,
+		"claude":   `c:\npm\@anthropic-ai\claude-code\cli.js`,
+		"opencode": `c:\npm\opencode-ai\bin\opencode`,
+	} {
+		child := proc{PID: 20, PPID: 10, Start: time.Unix(101, 0), Name: "node.exe", Cmd: "node " + script}
+		for _, flag := range []string{"/c", "/k"} {
+			shell := proc{PID: 10, Start: time.Unix(100, 0), Name: "cmd.exe", Cmd: "cmd " + flag + " " + child.Cmd}
+			procs := procMap{10: &shell, 20: &child}
+			if got := classify(&shell); got != "" {
+				t.Errorf("%s wrapper classified as %s", flag, got)
+			}
+			if got := classify(&child); got != tool {
+				t.Errorf("%s child classified as %s", tool, got)
+			}
+			if root, kind := procs.rootOf(&child); root != &shell || kind != "window" {
+				t.Errorf("lost console root for %s", tool)
+			}
+		}
 	}
 }
