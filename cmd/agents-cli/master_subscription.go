@@ -141,6 +141,9 @@ func (a *watchApp) runMasterSubscription(interval time.Duration, wake func(strin
 	_ = subscriptionRead(statePath, &state)
 	var attached int64
 	var unsaved bool
+	var retryID uint64
+	var retryDelay time.Duration
+	var retryAt time.Time
 	type completedMirror struct{ root, marker string }
 	mirrors := map[uint32]completedMirror{}
 	for {
@@ -167,6 +170,7 @@ func (a *watchApp) runMasterSubscription(interval time.Duration, wake func(strin
 			continue
 		}
 		if attached != cfg.Generation {
+			retryID = 0
 			cursor := f.next
 			if state.Generation == cfg.Generation {
 				cursor = 0
@@ -197,7 +201,7 @@ func (a *watchApp) runMasterSubscription(interval time.Duration, wake func(strin
 			}
 		}
 		f.mu.Unlock()
-		if ev.ID == 0 {
+		if ev.ID == 0 || ev.ID == retryID && time.Now().Before(retryAt) {
 			continue
 		}
 		// Persist before dispatch: a crash after queue acceptance cannot replay this stop.
@@ -250,6 +254,7 @@ func (a *watchApp) runMasterSubscription(interval time.Duration, wake func(strin
 		if subscriptionWrite(statePath, next) != nil {
 			continue
 		}
+		prior := state
 		state = next
 		if !allowed {
 			subscriptionAudit(a.dir, ev, reason)
@@ -264,10 +269,25 @@ func (a *watchApp) runMasterSubscription(interval time.Duration, wake func(strin
 			subscriptionAudit(a.dir, ev, "expired")
 			continue
 		}
+		resume, err := wake(cfg.Binary, cfg.Thread, ev)
+		var beforeStart wakeNotStarted
+		if errors.As(err, &beforeStart) {
+			if retryID != ev.ID {
+				retryDelay = interval
+			} else {
+				retryDelay = min(30*time.Second, 2*retryDelay)
+			}
+			retryID, retryAt = ev.ID, time.Now().Add(retryDelay)
+			state = prior
+			state.Status = fmt.Sprintf("wake not started; retrying: %v", err)
+			unsaved = subscriptionWrite(statePath, state) != nil
+			subscriptionAudit(a.dir, ev, "retry-before-start")
+			continue
+		}
+		retryID = 0
 		if mirrorIdle {
 			mirrors[s.PID] = marker
 		}
-		resume, err := wake(cfg.Binary, cfg.Thread, ev)
 		if err != nil {
 			subscriptionAudit(a.dir, ev, "delivery-unconfirmed")
 			state.Status = fmt.Sprintf("delivery unconfirmed: %v", err)
