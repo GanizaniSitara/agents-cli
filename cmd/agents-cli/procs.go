@@ -314,6 +314,13 @@ func (m procMap) fillCmd() {
 	}
 }
 
+func (p *proc) creationTime() time.Time {
+	if p.Start.IsZero() {
+		p.Start = startTime(p.PID)
+	}
+	return p.Start
+}
+
 // rootOf climbs from an agent process to the console-owning root. A Claude
 // session spawned by the background daemon has a pty-host parent rather than a
 // window; the walk stops there and reports kind "bg".
@@ -325,6 +332,12 @@ func (m procMap) rootOf(p *proc) (root *proc, kind string) {
 	for {
 		parent, ok := m[cur.PPID]
 		if !ok || seen[parent.PID] {
+			return cur, "window"
+		}
+		// Windows retains the numeric PPID when a parent exits. A newer
+		// process with that PID cannot own the child's console.
+		childStart := cur.creationTime()
+		if !childStart.IsZero() && parent.creationTime().After(childStart) {
 			return cur, "window"
 		}
 		if cur.Name == "claude-console-filter.exe" {

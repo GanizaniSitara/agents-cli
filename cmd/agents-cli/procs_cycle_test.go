@@ -52,3 +52,19 @@ func TestProcessWalksTerminateOnCycles(t *testing.T) {
 		}
 	}
 }
+
+func TestRootOfRejectsReusedParent(t *testing.T) {
+	start := time.Unix(100, 0)
+	for _, childName := range []string{"codex.exe", "claude-console-filter.exe"} {
+		child := &proc{PID: 10, PPID: 20, Name: childName, Start: start}
+		parent := &proc{PID: 20, Name: "cmd.exe", Start: start.Add(time.Second)}
+		m := procMap{child.PID: child, parent.PID: parent}
+		if root, kind := m.rootOf(child); root != child || kind != "window" {
+			t.Fatalf("%s folded under reused parent", childName)
+		}
+		parent.Start = start.Add(-time.Second)
+		if root, _ := m.rootOf(child); root != parent {
+			t.Fatalf("%s lost valid parent", childName)
+		}
+	}
+}
