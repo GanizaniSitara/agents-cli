@@ -216,3 +216,34 @@ func TestWatchRestartSkipsHungConsoleWithoutDroppingSessions(t *testing.T) {
 		}
 	}
 }
+
+func TestReaderCooldownAndDesktopRecovery(t *testing.T) {
+	for _, stage := range []string{"read.attach", "read.title", "read.open", "read.bounds", "read.screen", "read", "read.runtime", "read.window", "read.desktop", "desktop", "read.classify", "discovery"} {
+		now := time.Now()
+		e := &watchReaderError{Code: "WR104", Stage: stage, PID: 17, Time: now}
+		retry := watchDesktopRetry(e)
+		if stage == "read.desktop" || stage == "desktop" {
+			if retry.Sub(now) != 30*time.Second {
+				t.Fatalf("%s: desktop breaker %v", stage, retry)
+			}
+		} else if !retry.IsZero() {
+			t.Fatal("unrelated failure suppressed desktop", stage)
+		}
+		got := watchConsoleTimeout(e)
+		want := map[string]uint32{"read.attach": 17, "read.title": 17, "read.open": 17, "read.bounds": 17, "read.screen": 17}[stage]
+		if got != want {
+			t.Errorf("%s: %d", stage, got)
+		}
+	}
+	old := watchEntry{Sample: watchSample{RootStarted: "first", HWND: 42, Desktop: "Desktop 2", DesktopID: "two"}}
+	s := watchSample{RootStarted: "first", HWND: 42}
+	restoreWatchDesktop(&s, &old)
+	if s.DesktopID != "two" || s.Desktop != "Desktop 2" {
+		t.Fatal(s)
+	}
+	s.RootStarted, s.Desktop, s.DesktopID = "new", "", ""
+	restoreWatchDesktop(&s, &old)
+	if s.DesktopID != "" {
+		t.Fatal("inherited reused PID's desktop")
+	}
+}
