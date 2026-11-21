@@ -13,6 +13,7 @@ import (
 // agent. PID is the console-owning root, the thing the launcher recorded and
 // the thing `stop` kills; AgentPID is the agent process itself.
 type Session struct {
+	DraftPresent      bool   `json:"draft_present,omitempty"`
 	ReadOnly          bool   `json:"read_only,omitempty"`
 	PollingMuted      bool   `json:"polling_muted,omitempty"`
 	PID               uint32 `json:"pid"`
@@ -246,10 +247,16 @@ func refreshScreen(s *Session, enabled bool, read func(uint32, int) (*peekResult
 		if r.Title != "" {
 			s.Title = r.Title
 		}
-		s.State = guessState(s.Tool, r.Lines)
+		s.classifyScreen(r.Lines)
 	} else if s.State == "" {
 		s.State = "unknown"
 	}
+}
+
+func (s *Session) classifyScreen(lines []string) {
+	s.State = guessState(s.Tool, lines)
+	composer, ok := screenComposer(s.Tool, lines)
+	s.DraftPresent = ok && composer.draft != ""
 }
 
 func requirePolling(s *Session) error {

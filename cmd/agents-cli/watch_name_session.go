@@ -25,19 +25,14 @@ func watchRenameComposerEmpty(tool string, lines []string) bool {
 	}
 	if tool == "claude" {
 		composer, ok := screenComposer(tool, lines)
-		return ok && composer.draft == ""
+		return ok && strings.HasPrefix(strings.TrimSpace(lines[composer.start]), "───") && composer.draft == ""
 	}
 	if tool == "agy" || tool == "copilot" {
 		draft, ok := copilotComposer(lines)
 		return ok && draft == ""
 	}
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.TrimSpace(lines[i])
-		if strings.HasPrefix(line, "›") {
-			return line == "›" || line == "› Ask Codex to do anything"
-		}
-	}
-	return false
+	composer, ok := screenComposer(tool, lines)
+	return ok && composer.draft == ""
 }
 
 func watchHarnessRenameConfirmed(tool, name string, lines []string) bool {

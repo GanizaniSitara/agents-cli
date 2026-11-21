@@ -20,7 +20,7 @@ func screenComposer(tool string, lines []string) (composerRegion, bool) {
 			continue
 		}
 		if bottom > i+1 {
-			if draft, ok := composerText(tool, tail[i+1:bottom]); ok {
+			if draft, ok := composerText(tool, tail[i+1:bottom], true); ok {
 				return composerRegion{i, bottom + 1, draft}, true
 			}
 		}
@@ -32,13 +32,13 @@ func screenComposer(tool string, lines []string) (composerRegion, bool) {
 	end := len(tail)
 	for i := len(tail) - 1; i >= 0; i-- {
 		line := strings.TrimSpace(tail[i])
-		if draft, ok := composerText(tool, tail[i:end]); ok {
+		if draft, ok := composerText(tool, tail[i:end], false); ok {
 			if selectedMasterChoice.MatchString(line) {
 				break
 			}
 			return composerRegion{i, end, draft}, true
 		}
-		if watchContext([]string{line}) != "" || strings.Contains(line, "for shortcuts") {
+		if watchContext([]string{line}) != "" || strings.Contains(line, "for shortcuts") || strings.Contains(strings.ToLower(line), "esc to interrupt") {
 			end = i
 			continue
 		}
@@ -49,13 +49,20 @@ func screenComposer(tool string, lines []string) (composerRegion, bool) {
 	return composerRegion{}, false
 }
 
-func composerText(tool string, rows []string) (string, bool) {
+func composerText(tool string, rows []string, framed bool) (string, bool) {
 	first := strings.TrimSpace(rows[0])
 	markers := ">›❯"
+	if tool == "other" {
+		markers += "$%"
+		// cmd.exe uses the working directory as part of its prompt.
+		if path, text, found := strings.Cut(first, ">"); found && len(path) >= 3 && path[1:3] == ":\\" {
+			first = ">" + text
+		}
+	}
 	if tool == "codex" {
 		markers = "›"
 	}
-	if tool == "claude" {
+	if tool == "claude" && framed {
 		markers += "!#"
 	}
 	for _, marker := range markers {

@@ -435,6 +435,7 @@ func watchWorker(afterPID, cooldownPID uint32, dir string) error {
 			previous := cache[s.PID]
 			if s.Tool != "agy" && s.Tool != "copilot" && hooked && previous.sample.RootStarted == rootStarted.Format(time.RFC3339Nano) && previous.sample.Started == s.Started && previous.sample.HWND != 0 && previous.sample.State != "busy" && previous.sample.State != "error" && previous.sample.State != "unknown" && !dirty[previous.sample.HWND] && time.Since(previous.readAt) < watchScreenCacheLifetime(previous.sample.HWND, foreground) {
 				s.State, s.Title = previous.sample.State, previous.sample.Title
+				s.DraftPresent = previous.sample.DraftPresent
 				sample := previous.sample
 				sample.Session = s
 				watchApplyNameRecord(&sample, names, namingEnabled)
@@ -482,8 +483,9 @@ func watchWorker(afterPID, cooldownPID uint32, dir string) error {
 			signature := hex.EncodeToString(digest[:8])
 			if s.Tool != "agy" && s.Tool != "copilot" && previous.sample.RootStarted == rootStarted.Format(time.RFC3339Nano) && previous.sample.Started == s.Started && previous.sample.HWND == hwnd && previous.sample.Signature == signature {
 				s.State = previous.sample.State
+				s.DraftPresent = previous.sample.DraftPresent
 			} else {
-				s.State = guessState(s.Tool, r.Lines)
+				s.classifyScreen(r.Lines)
 			}
 			desktopID, desktop := previous.sample.DesktopID, previous.sample.Desktop
 			if previous.sample.RootStarted != rootStarted.Format(time.RFC3339Nano) || previous.sample.HWND != hwnd || time.Since(previous.desktopRead) >= 5*time.Second {
