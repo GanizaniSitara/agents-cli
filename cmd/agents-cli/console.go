@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -135,13 +136,13 @@ func helperErr(out []byte) error {
 // ---- child side: attached to the target console ----------------------------
 
 var (
-	k32                          = windows.NewLazySystemDLL("kernel32.dll")
-	pAttachConsole               = k32.NewProc("AttachConsole")
-	pFreeConsole                 = k32.NewProc("FreeConsole")
-	pGetConsoleTitleW            = k32.NewProc("GetConsoleTitleW")
-	pGetConsoleScreenBufferInfo  = k32.NewProc("GetConsoleScreenBufferInfo")
-	pReadConsoleOutputCharacterW = k32.NewProc("ReadConsoleOutputCharacterW")
-	pWriteConsoleInputW          = k32.NewProc("WriteConsoleInputW")
+	k32                         = windows.NewLazySystemDLL("kernel32.dll")
+	pAttachConsole              = k32.NewProc("AttachConsole")
+	pFreeConsole                = k32.NewProc("FreeConsole")
+	pGetConsoleTitleW           = k32.NewProc("GetConsoleTitleW")
+	pGetConsoleScreenBufferInfo = k32.NewProc("GetConsoleScreenBufferInfo")
+	pReadConsoleOutputW         = k32.NewProc("ReadConsoleOutputW")
+	pWriteConsoleInputW         = k32.NewProc("WriteConsoleInputW")
 )
 
 type coord struct{ X, Y int16 }
@@ -357,24 +358,47 @@ func doPeekProgress(pid uint32, above int, progress func(string) error) *peekRes
 		r.Error = "console rectangle is outside the read limit"
 		return r
 	}
-	buf := make([]uint16, count)
-	var read uint32
-	at := uint32(uint16(top)) << 16
+	cells := make([]consoleCell, count)
+	height := int(info.Window.Bottom) - top + 1
+	size := uint32(uint16(width)) | uint32(uint16(height))<<16
+	want := smallRect{Left: 0, Top: int16(top), Right: int16(width - 1), Bottom: info.Window.Bottom}
+	region := want
 	if !step("read.screen") {
 		return r
 	}
-	if ok, _, e := pReadConsoleOutputCharacterW.Call(uintptr(h), uintptr(unsafe.Pointer(&buf[0])), uintptr(count), uintptr(at), uintptr(unsafe.Pointer(&read))); ok == 0 {
-		r.Error = fmt.Sprintf("ReadConsoleOutputCharacter: %v", e)
+	if ok, _, e := pReadConsoleOutputW.Call(uintptr(h), uintptr(unsafe.Pointer(&cells[0])), uintptr(size), 0, uintptr(unsafe.Pointer(&region))); ok == 0 {
+		r.Error = fmt.Sprintf("ReadConsoleOutput: %v", e)
 		return r
 	}
-	for pos := 0; pos < int(read); pos += width {
-		end := pos + width
-		if end > int(read) {
-			end = int(read)
-		}
-		r.Lines = append(r.Lines, cleanConsoleLine(windows.UTF16ToString(buf[pos:end])))
+	if region != want {
+		r.Error = "console resized during read"
+		return r
 	}
+	r.Lines = decodeConsoleRows(cells, width)
 	return r
+}
+
+// Win32 CHAR_INFO is one UTF-16 code unit and one attribute word per cell.
+type consoleCell struct{ char, attributes uint16 }
+
+func decodeConsoleRows(cells []consoleCell, width int) []string {
+	const trailingCell = 0x0200 // COMMON_LVB_TRAILING_BYTE
+	lines := make([]string, 0, len(cells)/width)
+	units := make([]uint16, 0, width)
+	for len(cells) >= width {
+		units = units[:0]
+		for _, cell := range cells[:width] {
+			// A double-cell BMP glyph repeats in its trailing cell. A UTF-16
+			// low surrogate carries text and must survive even if flagged.
+			if cell.attributes&trailingCell != 0 && !(cell.char >= 0xdc00 && cell.char <= 0xdfff) {
+				continue
+			}
+			units = append(units, cell.char)
+		}
+		lines = append(lines, cleanConsoleLine(string(utf16.Decode(units))))
+		cells = cells[width:]
+	}
+	return lines
 }
 
 // Legacy conhost paints Claude's charset-reset SI as a buffer cell. It is
