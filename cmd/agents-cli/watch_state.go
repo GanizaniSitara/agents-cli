@@ -29,18 +29,20 @@ type watchSample struct {
 }
 
 type watchEntry struct {
-	Pinned     bool        `json:"pinned,omitempty"`
-	ParkOrigin string      `json:"park_origin,omitempty"`
-	Parked     bool        `json:"parked,omitempty"`
-	Sample     watchSample `json:"window"`
-	Since      time.Time   `json:"since"`
-	Candidate  time.Time   `json:"-"`
-	Busy       bool        `json:"-"`
-	Stopped    bool        `json:"-"`
-	Attention  bool        `json:"-"`
-	Dismissed  bool        `json:"-"`
-	Order      uint64      `json:"-"`
-	Changed    time.Time   `json:"changed"`
+	Pinned             bool        `json:"pinned,omitempty"`
+	ParkOrigin         string      `json:"park_origin,omitempty"`
+	Parked             bool        `json:"parked,omitempty"`
+	Sample             watchSample `json:"window"`
+	Since              time.Time   `json:"since"`
+	Candidate          time.Time   `json:"-"`
+	confirmedState     string
+	confirmedQuestions int
+	Busy               bool      `json:"-"`
+	Stopped            bool      `json:"-"`
+	Attention          bool      `json:"-"`
+	Dismissed          bool      `json:"-"`
+	Order              uint64    `json:"-"`
+	Changed            time.Time `json:"changed"`
 }
 
 type watchTracker struct {
@@ -117,10 +119,16 @@ func (w *watchTracker) observe(s watchSample, now time.Time) (notify bool) {
 		e.Changed = now
 	}
 	e.Sample = s
+	if s.State == "unknown" && s.PendingQuestions == 0 {
+		e.Candidate = time.Time{}
+		return false
+	}
+	oldState, oldQuestions := e.confirmedState, e.confirmedQuestions
+	e.confirmedState, e.confirmedQuestions = s.State, s.PendingQuestions
 	if s.PendingQuestions > 0 {
 		// A live queue is already an explicit input request, even while its
 		// running footer changes. Screen stability cannot debounce this case.
-		notify := old.PendingQuestions == 0
+		notify := oldQuestions == 0
 		if notify {
 			e.Dismissed = false
 			e.Since = now
@@ -130,14 +138,14 @@ func (w *watchTracker) observe(s watchSample, now time.Time) (notify bool) {
 		e.Busy = s.Working
 		return notify
 	}
-	if old.PendingQuestions > 0 {
+	if oldQuestions > 0 {
 		e.Stopped, e.Attention, e.Dismissed = false, false, false
 		e.Candidate = time.Time{}
 	}
 	if s.State == "prompt" {
 		// An explicit input request may retain a live spinner or timer.
 		// Waiting for screen stability would hide the request indefinitely.
-		notify := old.State != "prompt"
+		notify := oldState != "prompt"
 		if notify {
 			e.Since = now
 			e.Dismissed = false

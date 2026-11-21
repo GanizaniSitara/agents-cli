@@ -75,6 +75,5 @@ func (entry *watchEntry) unavailable(reason string, now time.Time) {
 		entry.Changed = now
 	}
 	entry.Sample = watchUnavailableSample(entry.Sample, reason)
-	entry.Stopped, entry.Attention = false, false
 	entry.Candidate = time.Time{}
 }

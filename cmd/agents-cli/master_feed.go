@@ -82,6 +82,9 @@ func (f *masterFeed) observeAt(e watchEntry, lines []string, mirror bool, now ti
 		delete(f.vibePending, s.PID)
 		return
 	}
+	if s.State == "unknown" {
+		return
+	}
 	if s.Tool == "vibe" {
 		p, ok := f.vibePending[s.PID]
 		if !ok || !watchSameClickSession(p.sample, s) || p.sample.Phase != s.Phase || p.sample.State != s.State || p.sample.MasterPrompt != s.MasterPrompt {
@@ -97,7 +100,7 @@ func (f *masterFeed) observeAt(e watchEntry, lines []string, mirror bool, now ti
 	}
 	ctx := masterLines(lines)
 	if old != nil && watchSameClickSession(old.event.Session, s) && old.event.Session.RootStarted == s.RootStarted &&
-		old.event.Session.Phase == s.Phase && old.event.Session.PendingQuestions == s.PendingQuestions && old.event.ReadOnly == mirror && old.event.Session.MasterCompletion == s.MasterCompletion {
+		(old.event.Session.Phase == s.Phase || old.event.Session.Phase == "finished" && s.Phase == "idle") && old.event.Session.PendingQuestions == s.PendingQuestions && old.event.ReadOnly == mirror && old.event.Session.MasterCompletion == s.MasterCompletion {
 		old.context = ctx
 		return
 	}
