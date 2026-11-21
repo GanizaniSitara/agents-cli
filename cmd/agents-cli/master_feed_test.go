@@ -62,7 +62,6 @@ func TestMasterSubscriptionReconnect(t *testing.T) {
 		t.Fatalf("cursor %d deliveries %d, got %+v", cursor, delivered, s)
 	}
 	feed.ready = true
-	feed.baseline = 1
 	stop := start("first")
 	stateAt("first", 1, 0)
 	add(2, "master")
@@ -79,7 +78,6 @@ func TestMasterSubscriptionReconnect(t *testing.T) {
 	add(4, "while-disconnected")
 	add(5, "appeared-during-restart")
 	feed.ready = true
-	feed.baseline = 103
 	stop = start("second")
 	stateAt("second", 103, 3)
 	m := watchEntry{Stopped: true, Attention: true, Sample: watchSample{Session: Session{PID: 17, ReadOnly: true, Tool: "other", State: "idle", Name: "Mac Codex (view)"}, RootStarted: "fixture"}}

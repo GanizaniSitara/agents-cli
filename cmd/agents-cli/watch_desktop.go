@@ -10,6 +10,14 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
+var (
+	watchOle                 = windows.NewLazySystemDLL("ole32.dll")
+	procProcessIdToSessionId = k32.NewProc("ProcessIdToSessionId")
+	procCoInitializeEx       = watchOle.NewProc("CoInitializeEx")
+	procCoUninitialize       = watchOle.NewProc("CoUninitialize")
+	procCoCreateInstance     = watchOle.NewProc("CoCreateInstance")
+)
+
 type watchDesktop struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
@@ -44,7 +52,7 @@ func (a *watchApp) acceptDesktopState(batch watchBatch) {
 
 func watchCurrentDesktop() string {
 	var session uint32
-	k32.NewProc("ProcessIdToSessionId").Call(uintptr(windows.GetCurrentProcessId()), uintptr(unsafe.Pointer(&session)))
+	procProcessIdToSessionId.Call(uintptr(windows.GetCurrentProcessId()), uintptr(unsafe.Pointer(&session)))
 	paths := []string{
 		fmt.Sprintf(`Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\%d\VirtualDesktops`, session),
 		`Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops`,
@@ -70,7 +78,7 @@ func watchCurrentDesktop() string {
 	manager, release := openWatchDesktopManager()
 	defer release()
 	if manager != nil {
-		foreground, _, _ := watchUser.NewProc("GetForegroundWindow").Call()
+		foreground, _, _ := procGetForegroundWindow.Call()
 		return watchVerifiedCurrentDesktop(foreground, watchDesktops(), func(hwnd uintptr) (string, bool) {
 			var current int32
 			hr, _, _ := syscall.SyscallN(manager.VTable[3], uintptr(unsafe.Pointer(manager)), hwnd, uintptr(unsafe.Pointer(&current)))
@@ -154,17 +162,16 @@ type watchDesktopManager struct{ VTable *[6]uintptr }
 
 func openWatchDesktopManager() (*watchDesktopManager, func()) {
 	runtime.LockOSThread()
-	ole := windows.NewLazySystemDLL("ole32.dll")
-	hr, _, _ := ole.NewProc("CoInitializeEx").Call(0, 0)
+	hr, _, _ := procCoInitializeEx.Call(0, 0)
 	if int32(hr) < 0 {
 		runtime.UnlockOSThread()
 		return nil, func() {}
 	}
-	cleanup := func() { ole.NewProc("CoUninitialize").Call(); runtime.UnlockOSThread() }
+	cleanup := func() { procCoUninitialize.Call(); runtime.UnlockOSThread() }
 	clsid, _ := windows.GUIDFromString("{AA509086-5CA9-4C25-8F95-589D3C07B48A}")
 	iid, _ := windows.GUIDFromString("{A5CD92FF-29BE-454C-8D04-D82879FB3F1B}")
 	var manager *watchDesktopManager
-	hr, _, _ = ole.NewProc("CoCreateInstance").Call(uintptr(unsafe.Pointer(&clsid)), 0, 1, uintptr(unsafe.Pointer(&iid)), uintptr(unsafe.Pointer(&manager)))
+	hr, _, _ = procCoCreateInstance.Call(uintptr(unsafe.Pointer(&clsid)), 0, 1, uintptr(unsafe.Pointer(&iid)), uintptr(unsafe.Pointer(&manager)))
 	if int32(hr) < 0 {
 		cleanup()
 		return nil, func() {}

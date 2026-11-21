@@ -30,7 +30,8 @@ type masterFeed struct {
 	current     map[uint32]*masterStop
 	changed     chan struct{}
 	ready       bool
-	baseline    uint64
+	mirrors     map[uint32]completedMirror
+	liveRoots   map[uint32]string // immutable inventory from the last complete scan
 }
 
 type vibePendingStop struct {
@@ -41,7 +42,7 @@ type vibePendingStop struct {
 var selectedMasterChoice = regexp.MustCompile(`^[›❯]\s*[0-9]+[.)]\s+\S`)
 
 func newMasterFeed() *masterFeed {
-	return &masterFeed{current: make(map[uint32]*masterStop), changed: make(chan struct{}), vibePending: map[uint32]vibePendingStop{}}
+	return &masterFeed{mirrors: map[uint32]completedMirror{}, current: make(map[uint32]*masterStop), changed: make(chan struct{}), vibePending: map[uint32]vibePendingStop{}}
 }
 
 func masterLines(lines []string) []string {

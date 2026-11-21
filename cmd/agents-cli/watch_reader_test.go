@@ -268,3 +268,16 @@ func TestDiscoveryProgressBeforeEachCommandRead(t *testing.T) {
 		}
 	}
 }
+
+func TestPruneWatcherPIDCaches(t *testing.T) {
+	alive := map[uint32]string{2: "live"}
+	screens := map[uint32]watchSample{1: {}, 2: {RootStarted: "live"}}
+	policy := watchPolicyAttempts{1: "gone", 2: "live"}
+	mirrors := map[uint32]completedMirror{1: {"gone", "old"}, 2: {"live", "keep"}}
+	pruneMissingPIDs(screens, alive)
+	pruneMissingPIDs(policy, alive)
+	pruneMissingPIDs(mirrors, alive)
+	if len(screens) != 1 || screens[2].RootStarted != "live" || len(policy) != 1 || policy[2] != "live" || len(mirrors) != 1 || mirrors[2].marker != "keep" {
+		t.Fatal(screens, policy, mirrors)
+	}
+}

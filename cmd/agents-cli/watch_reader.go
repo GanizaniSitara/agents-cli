@@ -108,3 +108,11 @@ func watchDesktopRetry(e *watchReaderError) time.Time {
 	}
 	return time.Time{}
 }
+
+func pruneMissingPIDs[V any](entries map[uint32]V, alive map[uint32]string) {
+	for pid := range entries {
+		if _, ok := alive[pid]; !ok {
+			delete(entries, pid)
+		}
+	}
+}
