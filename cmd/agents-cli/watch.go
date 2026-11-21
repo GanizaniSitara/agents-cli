@@ -506,7 +506,7 @@ func watchWorker(afterPID uint32, cooldowns watchCooldowns, dir string, desktopR
 					delete(cooldowns, s.PID)
 				}
 				// Publish immediately so a later watchdog exit cannot lose this failure.
-				if err := encoder.Encode(watchBatch{Partial: true, Stage: batch.Stage, ReadingPID: s.PID, ReadingRoot: batch.ReadingRoot, Failures: []watchReaderError{failure}}); err != nil {
+				if err := watchPublishFailure(batch, failure, encoder.Encode); err != nil {
 					return err
 				}
 				if previous.sample.HWND != 0 && previous.sample.Started == s.Started && previous.sample.RootStarted == rootStarted.Format(time.RFC3339Nano) {

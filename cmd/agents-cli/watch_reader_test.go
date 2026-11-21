@@ -293,3 +293,16 @@ func TestPruneWatcherPIDCaches(t *testing.T) {
 		t.Fatal(screens, policy, mirrors)
 	}
 }
+func TestWatchFailurePublishedBeforeScanCompletion(t *testing.T) {
+	var received watchBatch
+	err := watchPublishFailure(watchBatch{Stage: "read.screen", ReadingPID: 42, ReadingRoot: "root"}, watchReaderError{Code: "WR108", PID: 42}, func(v any) error {
+		received = v.(watchBatch)
+		return nil
+	})
+	if err != nil || !received.Partial || received.ReadingPID != 42 || received.ReadingRoot != "root" || len(received.Failures) != 1 || received.Failures[0].Code != "WR108" {
+		t.Fatalf("failure lost before final scan: %+v, %v", received, err)
+	}
+	if watchPublishFailure(watchBatch{}, watchReaderError{}, func(any) error { return fmt.Errorf("closed") }) == nil {
+		t.Fatal("publication error ignored")
+	}
+}
