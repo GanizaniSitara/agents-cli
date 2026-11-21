@@ -11,36 +11,23 @@ var claudeChoice = regexp.MustCompile(`(?m)^\s*[>❯›]?\s*[1-9]\.\s+`)
 // neither an approval request nor evidence of activity.
 func claudeState(lines []string) string {
 	tail := trimBlankTail(lines)
-	if len(tail) > 24 {
-		tail = tail[len(tail)-24:]
+	composer, present := screenComposer("claude", tail)
+	signals := tail
+	if present {
+		signals = append(append([]string(nil), tail[:composer.start]...), tail[composer.end:]...)
 	}
-	signals := append([]string(nil), tail...)
-	composer := false
-	bottom := -1
-	for i := len(tail) - 1; i >= 0; i-- {
-		text := strings.TrimSpace(tail[i])
-		if !strings.HasPrefix(text, "───") || !strings.HasSuffix(text, "─") {
-			continue
-		}
-		if bottom >= 0 && i+1 < bottom {
-			first := strings.TrimSpace(tail[i+1])
-			if strings.HasPrefix(first, ">") || strings.HasPrefix(first, "❯") {
-				signals = append(append([]string(nil), tail[:i]...), tail[bottom+1:]...)
-				composer = true
-				break
-			}
-		}
-		bottom = i
+	if len(signals) > 24 {
+		signals = signals[len(signals)-24:]
 	}
 	joined := strings.Join(signals, "\n")
 	// A live choice dialog still needs attention even if a spinner remains.
-	if !composer && promptRe.MatchString(joined) && claudeChoice.MatchString(joined) {
+	if !present && promptRe.MatchString(joined) && claudeChoice.MatchString(joined) {
 		return "prompt"
 	}
 	if spinnerRe.MatchString(joined) {
 		return "busy"
 	}
-	if composer {
+	if present {
 		return "idle"
 	}
 	if promptRe.MatchString(joined) {

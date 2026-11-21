@@ -21,31 +21,18 @@ func agyState(lines []string) string {
 	if agyBusy(tail) {
 		return "busy"
 	}
-	for i := len(tail) - 2; i >= 0; i-- {
-		if !agyBorder(tail[i]) || !strings.HasPrefix(strings.TrimSpace(tail[i+1]), ">") {
-			continue
-		}
-		bottom := i + 2
-		for bottom < len(tail) && !agyBorder(tail[bottom]) {
-			bottom++
-		}
-		if bottom == len(tail) {
-			continue
-		}
+	if composer, ok := screenComposer("agy", tail); ok {
 		// A foreground progress line belongs immediately above the composer.
-		if agyLiveSpinner.MatchString(watchLastOutput(tail[:i])) {
+		if agyLiveSpinner.MatchString(watchLastOutput(tail[:composer.start])) {
 			return "busy"
 		}
-		if ownerQuestion.MatchString(watchLastOutput(tail[:i])) {
+		if ownerQuestion.MatchString(watchLastOutput(tail[:composer.start])) {
 			return "prompt"
 		}
-		for _, line := range tail[bottom+1:] {
+		for _, line := range tail[composer.end:] {
 			if agyRunningTask.MatchString(line) {
 				return "busy"
 			}
-		}
-		if draft, ok := copilotComposer(tail[i : bottom+1]); ok && draft != "" {
-			return "prompt"
 		}
 		return "idle"
 	}
