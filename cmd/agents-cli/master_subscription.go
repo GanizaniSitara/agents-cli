@@ -139,6 +139,8 @@ func subscriptionAllows(s watchSample, thread string) bool {
 	return s.Tool != "codex" || s.ThreadID != "" || s.SessionID != ""
 }
 
+type completedMirror struct{ root, marker string }
+
 func (a *watchApp) runMasterSubscription(interval time.Duration, wake func(subscriptionConfig, masterEvent) (bool, error)) {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
@@ -151,8 +153,6 @@ func (a *watchApp) runMasterSubscription(interval time.Duration, wake func(subsc
 	var retryID uint64
 	var retryDelay time.Duration
 	var retryAt time.Time
-	type completedMirror struct{ root, marker string }
-	mirrors := map[uint32]completedMirror{}
 	for {
 		select {
 		case <-a.stop:
@@ -178,6 +178,7 @@ func (a *watchApp) runMasterSubscription(interval time.Duration, wake func(subsc
 		}
 		if attached != cfg.Generation {
 			retryID = 0
+			clear(f.mirrors)
 			cursor := f.next
 			if state.Generation == cfg.Generation {
 				cursor = 0
@@ -191,7 +192,7 @@ func (a *watchApp) runMasterSubscription(interval time.Duration, wake func(subsc
 			state.Cursor, state.Status = cursor, "listening"
 			for pid, stop := range f.current {
 				if stop.event.ReadOnly && stop.event.ID <= cursor && stop.event.Session.MasterCompletion != "" {
-					mirrors[pid] = completedMirror{stop.event.Session.RootStarted, stop.event.Session.MasterCompletion}
+					f.mirrors[pid] = completedMirror{stop.event.Session.RootStarted, stop.event.Session.MasterCompletion}
 				}
 			}
 			f.mu.Unlock()
@@ -200,6 +201,20 @@ func (a *watchApp) runMasterSubscription(interval time.Duration, wake func(subsc
 			}
 			continue
 		}
+		if f.liveRoots != nil {
+			before := len(state.DeliveredStops)
+			for pid := range state.DeliveredStops {
+				// A partial read may publish a new stop before its first inventory.
+				if _, live := f.liveRoots[pid]; !live && f.current[pid] == nil {
+					delete(state.DeliveredStops, pid)
+				}
+			}
+			if len(state.DeliveredStops) != before {
+				f.mu.Unlock()
+				unsaved = subscriptionWrite(statePath, state) != nil
+				continue
+			}
+		}
 		var ev masterEvent
 		for _, stop := range f.current {
 			id := stop.event.ID
@@ -207,6 +222,7 @@ func (a *watchApp) runMasterSubscription(interval time.Duration, wake func(subsc
 				ev = stop.event
 			}
 		}
+		lastMirror := f.mirrors[ev.Session.PID]
 		f.mu.Unlock()
 		if ev.ID == 0 || ev.ID == retryID && time.Now().Before(retryAt) {
 			continue
@@ -230,7 +246,7 @@ func (a *watchApp) runMasterSubscription(interval time.Duration, wake func(subsc
 		}
 		mirrorIdle := ev.ReadOnly && s.State == "idle" && s.PendingQuestions == 0 && strings.Contains(strings.ToLower(s.Name), "codex")
 		marker := completedMirror{s.RootStarted, s.MasterCompletion}
-		if mirrorIdle && (marker.marker == "" || mirrors[s.PID] == marker) {
+		if mirrorIdle && (marker.marker == "" || lastMirror == marker) {
 			allowed = false
 			reason = "mirror-no-new-completion"
 		}
@@ -272,13 +288,31 @@ func (a *watchApp) runMasterSubscription(interval time.Duration, wake func(subsc
 			subscriptionAudit(a.dir, ev, "subscription-changed")
 			continue
 		}
-		if _, err := f.more(ev.Session.PID, ev.ID); err != nil {
+		f.mu.Lock()
+		currentStop := f.current[s.PID]
+		expired := currentStop == nil || currentStop.answered || currentStop.event.ID != ev.ID
+		if !expired && mirrorIdle {
+			f.mirrors[s.PID] = marker
+		}
+		f.mu.Unlock()
+		if expired {
 			subscriptionAudit(a.dir, ev, "expired")
 			continue
 		}
 		resume, err := wake(cfg, ev)
 		var beforeStart wakeNotStarted
 		if errors.As(err, &beforeStart) {
+			if mirrorIdle {
+				f.mu.Lock()
+				if f.mirrors[s.PID] == marker {
+					if lastMirror.marker == "" {
+						delete(f.mirrors, s.PID)
+					} else {
+						f.mirrors[s.PID] = lastMirror
+					}
+				}
+				f.mu.Unlock()
+			}
 			if retryID != ev.ID {
 				retryDelay = interval
 			} else {
@@ -292,9 +326,6 @@ func (a *watchApp) runMasterSubscription(interval time.Duration, wake func(subsc
 			continue
 		}
 		retryID = 0
-		if mirrorIdle {
-			mirrors[s.PID] = marker
-		}
 		if err != nil {
 			subscriptionAudit(a.dir, ev, "delivery-unconfirmed")
 			state.Status = fmt.Sprintf("delivery unconfirmed: %v", err)

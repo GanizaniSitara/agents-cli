@@ -22,6 +22,12 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+var (
+	procGetForegroundWindow = watchUser.NewProc("GetForegroundWindow")
+	procGetConsoleWindow    = k32.NewProc("GetConsoleWindow")
+	procFlashWindowEx       = watchUser.NewProc("FlashWindowEx")
+)
+
 type watchBatch struct {
 	CurrentDesktop string             `json:"current_desktop,omitempty"`
 	Desktops       []watchDesktop     `json:"desktops,omitempty"`
@@ -396,7 +402,7 @@ func watchWorker(afterPID, cooldownPID uint32, dir string, desktopRetryAt time.T
 		names := watchReadNames(dir)
 		parked := watchParkedRoots(dir, os.Getppid())
 		dirty := drain()
-		foreground, _, _ := watchUser.NewProc("GetForegroundWindow").Call()
+		foreground, _, _ := procGetForegroundWindow.Call()
 		eventCount += uint64(len(dirty))
 		batch.ConsoleEvents = eventCount
 		if time.Now().After(nextDiscovery) {
@@ -501,7 +507,7 @@ func watchWorker(afterPID, cooldownPID uint32, dir string, desktopRetryAt time.T
 			if err := step("read.window"); err != nil {
 				return err
 			}
-			hwnd, _, _ := k32.NewProc("GetConsoleWindow").Call()
+			hwnd, _, _ := procGetConsoleWindow.Call()
 			hwnd = watchConsolePresentation(hwnd)
 			if hwnd == 0 {
 				batch.Unavailable = append(batch.Unavailable, s.PID)
@@ -584,6 +590,9 @@ func watchWorker(afterPID, cooldownPID uint32, dir string, desktopRetryAt time.T
 		}
 		batch.Samples = batch.Samples[published:]
 		batch.Partial = batch.Error != ""
+		if !batch.Partial {
+			pruneMissingPIDs(cache, batch.Alive)
+		}
 		batch.ReadingPID = 0
 		batch.Stage = "pause"
 		batch.ScanMillis = time.Since(scanStarted).Milliseconds()
@@ -813,12 +822,12 @@ func (a *watchApp) readWorker() (result error) {
 			}
 			if !batch.Partial {
 				a.tracker.prune(alive)
+				pruneMissingPIDs(a.policyAttempts, batch.Alive)
 				if a.master != nil && batch.Error == "" {
 					a.master.mu.Lock()
-					if !a.master.ready {
-						a.master.baseline = a.master.next
-						a.master.ready = true
-					}
+					a.master.liveRoots = batch.Alive
+					pruneMissingPIDs(a.master.mirrors, batch.Alive)
+					a.master.ready = true
 					a.master.mu.Unlock()
 				}
 			}
@@ -890,5 +899,5 @@ func watchFlash(hwnd uintptr, on bool) {
 	} // taskbar only; until foreground
 	f := flashInfo{HWND: hwnd, Flags: flags}
 	f.Size = uint32(unsafe.Sizeof(f))
-	watchUser.NewProc("FlashWindowEx").Call(uintptr(unsafe.Pointer(&f)))
+	procFlashWindowEx.Call(uintptr(unsafe.Pointer(&f)))
 }
