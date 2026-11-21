@@ -246,6 +246,9 @@ func (a *watchApp) masterReply(q masterRequest) error {
 	if err != nil {
 		return err
 	}
+	if err := guardComposerDraft(live.Tool, screen.Lines); err != nil {
+		return err
+	}
 	digest := sha256.Sum256([]byte(strings.Join(screen.Lines, "\n")))
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()

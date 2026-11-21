@@ -42,7 +42,7 @@ func TestAGYSendWithFakeConsole(t *testing.T) {
 					return nil
 				},
 				peek: func(pid uint32, above int) (*peekResult, error) {
-					if pid != 42 || above != 0 || outcome == "muted" {
+					if pid != 42 || above != 0 || outcome == "muted" && pasted {
 						t.Fatal("wrong or muted peek")
 					}
 					if pasted && outcome == "peek-error" {

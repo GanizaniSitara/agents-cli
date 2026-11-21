@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"errors"
+	"strings"
+)
 
 // Rows [start,end) belong to the input field, including its frame when present.
 type composerRegion struct {
@@ -58,7 +61,7 @@ func composerText(tool string, rows []string) (string, bool) {
 	for _, marker := range markers {
 		if strings.HasPrefix(first, string(marker)) {
 			text := strings.TrimSpace(strings.TrimPrefix(first, string(marker)))
-			if idleRe.MatchString(first) {
+			if text == "Ask Codex to do anything" && marker == '›' || text == "Type your message" || strings.HasPrefix(text, "Try \"") && strings.HasSuffix(text, "\"") {
 				text = ""
 			}
 			parts := []string{text}
@@ -83,4 +86,15 @@ func withoutCodexDraft(lines []string) []string {
 		return lines[:c.start]
 	}
 	return lines
+}
+
+func guardComposerDraft(tool string, lines []string) error {
+	composer, ok := screenComposer(tool, lines)
+	if ok && composer.draft != "" {
+		return errors.New("composer has a draft")
+	}
+	if !ok && guessState(tool, lines) != "prompt" {
+		return errors.New("cannot verify an empty composer")
+	}
+	return nil
 }
