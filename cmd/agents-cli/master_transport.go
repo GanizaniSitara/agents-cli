@@ -221,16 +221,11 @@ func masterClient(args []string) error {
 		if err != nil {
 			return err
 		}
-		exe, err := os.Executable()
+		r, err := masterExchange(masterRequest{Op: "wait", ID: after}, 30*time.Second)
 		if err != nil {
-			return err
+			return fmt.Errorf("waiting for watcher event: %w", err)
 		}
-		out, err := exec.Command(exe, "master", "wait", strconv.FormatUint(after, 10)).Output()
-		if err != nil {
-			return err
-		}
-		var r masterResponse
-		if json.Unmarshal(out, &r) != nil || r.Event == nil {
+		if r.Event == nil {
 			return errors.New("missing watcher event")
 		}
 		resume, err := queueMasterWake(subscriptionConfig{Binary: args[1], Thread: args[2]}, *r.Event)
@@ -269,30 +264,47 @@ func masterClient(args []string) error {
 		}
 		q.Text = string(b)
 	}
+	r, err := masterExchange(q, 0)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(r)
+}
+
+func masterExchange(q masterRequest, timeout time.Duration) (masterResponse, error) {
+	var r masterResponse
 	socket := os.Getenv("AGENTS_MASTER_SOCKET")
 	if socket == "" {
 		dir, err := watchDirectory(parsed{})
 		if err != nil {
-			return err
+			return r, err
 		}
 		socket = filepath.Join(dir, "master.sock")
 	}
-	c, err := net.DialTimeout("unix", socket, 2*time.Second)
+	dial := net.Dialer{Timeout: 2 * time.Second}
+	if timeout > 0 {
+		dial.Deadline = time.Now().Add(timeout)
+	}
+	c, err := dial.Dial("unix", socket)
 	if err != nil {
-		return err
+		return r, err
 	}
 	defer c.Close()
-	if err = json.NewEncoder(c).Encode(q); err != nil {
-		return err
+	if !dial.Deadline.IsZero() {
+		if err = c.SetDeadline(dial.Deadline); err != nil {
+			return r, err
+		}
 	}
-	var r masterResponse
+	if err = json.NewEncoder(c).Encode(q); err != nil {
+		return r, err
+	}
 	if err = json.NewDecoder(c).Decode(&r); err != nil {
-		return err
+		return r, err
 	}
 	if r.Error != "" {
-		return errors.New(r.Error)
+		return r, errors.New(r.Error)
 	}
-	return json.NewEncoder(os.Stdout).Encode(r)
+	return r, nil
 }
 
 // Require the same actionable stop in both the subscription and the tracker.

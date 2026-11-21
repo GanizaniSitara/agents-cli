@@ -84,33 +84,15 @@ func masterSubscriptionCommand(args []string) error {
 		if _, err = os.Stat(args[1]); err != nil {
 			return err
 		}
-		err = subscriptionRead(path, &cfg)
-		if err != nil && !os.IsNotExist(err) {
+		cfg, err = updateMasterSubscription(path, args[1], args[2])
+		if err != nil {
 			return err
-		}
-		if cfg.Thread != "" && (!strings.EqualFold(cfg.Thread, args[2]) || !strings.EqualFold(cfg.Binary, args[1])) {
-			return errors.New("unsubscribe the current master before changing targets")
-		}
-		if cfg.Thread == "" || cfg.Home == "" {
-			if cfg.Thread == "" {
-				cfg = subscriptionConfig{Thread: args[2], Binary: args[1], Generation: time.Now().UnixNano()}
-			}
-			cfg.Home, err = masterHome(cfg.Thread)
-			if err != nil {
-				return err
-			}
-			if err = os.MkdirAll(dir, 0700); err != nil {
-				return err
-			}
-			if err = subscriptionWrite(path, cfg); err != nil {
-				return err
-			}
 		}
 	case "unsubscribe":
 		if len(args) != 1 {
 			return errors.New("usage: master unsubscribe")
 		}
-		if err = subscriptionWrite(path, cfg); err != nil {
+		if cfg, err = updateMasterSubscription(path, "", ""); err != nil {
 			return err
 		}
 	case "subscription-status":
@@ -129,6 +111,35 @@ func masterSubscriptionCommand(args []string) error {
 	live := state.Watcher != 0 && startTime(state.Watcher).Format(time.RFC3339Nano) == state.Started
 	emit(map[string]any{"enabled": cfg.Thread != "", "thread": cfg.Thread, "connected": live && cfg.Thread != "", "state": state})
 	return nil
+}
+
+func updateMasterSubscription(path, bin, thread string) (subscriptionConfig, error) {
+	var cfg subscriptionConfig
+	err := withFileLock(path, func() error {
+		if thread == "" {
+			return subscriptionWrite(path, cfg)
+		}
+		err := subscriptionRead(path, &cfg)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if cfg.Thread != "" {
+			if !strings.EqualFold(cfg.Thread, thread) || !strings.EqualFold(cfg.Binary, bin) {
+				return errors.New("unsubscribe the current master before changing targets")
+			}
+			if cfg.Home != "" {
+				return nil
+			}
+		} else {
+			cfg = subscriptionConfig{Thread: thread, Binary: bin, Generation: time.Now().UnixNano()}
+		}
+		cfg.Home, err = masterHome(thread)
+		if err != nil {
+			return err
+		}
+		return subscriptionWrite(path, cfg)
+	})
+	return cfg, err
 }
 
 func subscriptionAllows(s watchSample, thread string) bool {
