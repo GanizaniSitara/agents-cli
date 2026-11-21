@@ -220,14 +220,12 @@ func (a *watchApp) masterDispatch(q masterRequest, send func(watchSample, string
 	if e == nil || e.Parked || e.Sample.PollingMuted || !e.Attention || !e.Stopped || e.Dismissed || e.Sample.ReadOnly {
 		return errors.New("session unavailable for reply")
 	}
-	s, err := a.master.claim(q.PID, q.ID)
-	if err != nil {
-		return err
-	}
-	if !watchSameClickSession(s, e.Sample) || s.RootStarted != e.Sample.RootStarted || s.Phase != e.Sample.Phase {
-		return errors.New("session changed")
-	}
-	return send(s, q.Text)
+	return a.master.claim(q.PID, q.ID, func(s watchSample) error {
+		if !watchSameClickSession(s, e.Sample) || s.RootStarted != e.Sample.RootStarted || !sameMasterPhase(s, e.Sample) || e.Sample.State == "unknown" {
+			return errors.New("session changed")
+		}
+		return send(s, q.Text)
+	})
 }
 func (a *watchApp) masterReply(q masterRequest) error {
 	if len(q.Text) > 4096 || strings.TrimSpace(q.Text) == "" {

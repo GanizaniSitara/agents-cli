@@ -38,7 +38,7 @@ func TestMasterVibePermissionLifetime(t *testing.T) {
 	lines[2] = "│ uv tool update │"
 	e.Sample.MasterPrompt = vibePermissionKey(lines)
 	observe(5)
-	if _, err := f.claim(12, 1); err == nil {
+	if err := f.claim(12, 1, acceptMasterStop); err == nil {
 		t.Fatal("old command reply accepted")
 	}
 	observe(8)
