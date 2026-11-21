@@ -21,10 +21,11 @@ import (
 // ---- parent side: run the hidden helper -----------------------------------
 
 type peekResult struct {
-	Title string   `json:"title"`
-	Lines []string `json:"lines"`
-	Width int      `json:"width"`
-	Error string   `json:"error,omitempty"`
+	accessDenied bool
+	Title        string   `json:"title"`
+	Lines        []string `json:"lines"`
+	Width        int      `json:"width"`
+	Error        string   `json:"error,omitempty"`
 }
 
 // runHelper re-executes this binary as a detached child so it can attach to
@@ -268,7 +269,7 @@ func attach(pid uint32) error {
 	pFreeConsole.Call()
 	r, _, e := pAttachConsole.Call(uintptr(pid))
 	if r == 0 {
-		return fmt.Errorf("AttachConsole(%d): %v", pid, e)
+		return fmt.Errorf("AttachConsole(%d): %w", pid, e)
 	}
 	return nil
 }
@@ -278,7 +279,7 @@ func openConsole(name string) (windows.Handle, error) {
 	h, err := windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, 0, 0)
 	if err != nil {
-		return 0, fmt.Errorf("open %s: %v", name, err)
+		return 0, fmt.Errorf("open %s: %w", name, err)
 	}
 	return h, nil
 }
@@ -316,6 +317,7 @@ func doPeekProgress(pid uint32, above int, progress func(string) error) *peekRes
 	}
 	if err := attach(pid); err != nil {
 		r.Error = err.Error()
+		r.accessDenied = errors.Is(err, windows.ERROR_ACCESS_DENIED)
 		return r
 	}
 	title := make([]uint16, 1024)
@@ -331,6 +333,7 @@ func doPeekProgress(pid uint32, above int, progress func(string) error) *peekRes
 	h, err := openConsole("CONOUT$")
 	if err != nil {
 		r.Error = err.Error()
+		r.accessDenied = errors.Is(err, windows.ERROR_ACCESS_DENIED)
 		return r
 	}
 	defer windows.CloseHandle(h)
@@ -340,6 +343,7 @@ func doPeekProgress(pid uint32, above int, progress func(string) error) *peekRes
 	}
 	if ok, _, e := pGetConsoleScreenBufferInfo.Call(uintptr(h), uintptr(unsafe.Pointer(&info))); ok == 0 {
 		r.Error = fmt.Sprintf("GetConsoleScreenBufferInfo: %v", e)
+		r.accessDenied = errors.Is(e, windows.ERROR_ACCESS_DENIED)
 		return r
 	}
 	width := int(info.Size.X)
@@ -368,6 +372,7 @@ func doPeekProgress(pid uint32, above int, progress func(string) error) *peekRes
 	}
 	if ok, _, e := pReadConsoleOutputW.Call(uintptr(h), uintptr(unsafe.Pointer(&cells[0])), uintptr(size), 0, uintptr(unsafe.Pointer(&region))); ok == 0 {
 		r.Error = fmt.Sprintf("ReadConsoleOutput: %v", e)
+		r.accessDenied = errors.Is(e, windows.ERROR_ACCESS_DENIED)
 		return r
 	}
 	if region != want {

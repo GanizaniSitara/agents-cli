@@ -9,12 +9,13 @@ import (
 )
 
 type watchReaderError struct {
-	Code     string    `json:"code"`
-	Stage    string    `json:"stage"`
-	PID      uint32    `json:"pid,omitempty"`
-	Detail   string    `json:"detail"`
-	Time     time.Time `json:"time"`
-	ExitCode *int      `json:"exit_code,omitempty"`
+	Cooldown *watchReadCooldown `json:"cooldown,omitempty"`
+	Code     string             `json:"code"`
+	Stage    string             `json:"stage"`
+	PID      uint32             `json:"pid,omitempty"`
+	Detail   string             `json:"detail"`
+	Time     time.Time          `json:"time"`
+	ExitCode *int               `json:"exit_code,omitempty"`
 }
 
 func (e *watchReaderError) Error() string { return e.Code + ": " + e.Detail }
@@ -54,6 +55,12 @@ func (a *watchApp) recordReaderError(e watchReaderError) {
 	}
 	if e.Code == "WR108" {
 		a.lastConsoleError = &e
+		if e.Cooldown != nil {
+			if a.cooldowns == nil {
+				a.cooldowns = watchCooldowns{}
+			}
+			a.cooldowns[e.PID] = *e.Cooldown
+		}
 	} else {
 		a.lastReaderError = &e
 	}
