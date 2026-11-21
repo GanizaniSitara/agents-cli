@@ -343,3 +343,65 @@ func TestMasterPreflightRejectionKeepsStop(t *testing.T) {
 		t.Fatal("duplicate claim")
 	}
 }
+
+func TestWakeRetryBeforeStartOnly(t *testing.T) {
+	dir := t.TempDir()
+	cfg := subscriptionConfig{Thread: "master", Binary: "codex.exe", Generation: 1}
+	if err := subscriptionWrite(filepath.Join(dir, "master-subscription.json"), cfg); err != nil {
+		t.Fatal(err)
+	}
+	feed := newMasterFeed()
+	feed.ready = true
+	a := watchApp{dir: dir, master: feed, started: "fixture", stop: make(chan struct{})}
+	times := make(chan time.Time, 8)
+	done := make(chan struct{})
+	const interval = 10 * time.Millisecond
+	go func() {
+		defer close(done)
+		attempts := 0
+		a.runMasterSubscription(interval, func(_, _ string, ev masterEvent) (bool, error) {
+			attempts++
+			times <- time.Now()
+			if attempts <= 3 {
+				return false, wakeNotStarted{errors.New("probe failed")}
+			}
+			return false, errors.New("queue exited after start")
+		})
+	}()
+	defer func() { close(a.stop); <-done }()
+	path := filepath.Join(dir, "master-subscription-state.json")
+	var state subscriptionState
+	for until := time.Now().Add(2 * time.Second); subscriptionRead(path, &state) != nil; {
+		if time.Now().After(until) {
+			t.Fatal("subscription did not attach")
+		}
+		time.Sleep(interval)
+	}
+	feed.observe(watchEntry{Sample: watchSample{Session: Session{PID: 1, Tool: "claude"}}, Stopped: true, Attention: true}, nil)
+	var previous time.Time
+	for i := 0; i < 4; i++ {
+		select {
+		case at := <-times:
+			if i > 0 && at.Sub(previous) < interval*time.Duration(1<<(i-1)) {
+				t.Fatalf("retry %d too soon", i)
+			}
+			previous = at
+		case <-time.After(2 * time.Second):
+			t.Fatal("missing attempt", i)
+		}
+	}
+	select {
+	case <-times:
+		t.Fatal("ambiguous delivery retried")
+	case <-time.After(10 * interval):
+	}
+	if err := subscriptionRead(path, &state); err != nil || state.Cursor != 1 || state.Delivered != 0 || len(state.DeliveredStops) != 1 {
+		t.Fatal(state, err)
+	}
+	var pre wakeNotStarted
+	for _, path := range []string{"relative", filepath.Join(dir, "codex.exe")} {
+		if _, err := queueMasterWake(path, "worker", masterEvent{}); !errors.As(err, &pre) {
+			t.Fatalf("preflight error: %v", err)
+		}
+	}
+}

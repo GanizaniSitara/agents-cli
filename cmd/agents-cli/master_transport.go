@@ -97,19 +97,25 @@ func masterHandle(c net.Conn, f *masterFeed, reply func(masterRequest) error) {
 	}
 	json.NewEncoder(c).Encode(r)
 }
+
+// No queue process started, so another attempt cannot duplicate delivery.
+type wakeNotStarted struct{ error }
+
+func (e wakeNotStarted) Unwrap() error { return e.error }
+
 func queueMasterWake(bin, thread string, event masterEvent) (bool, error) {
 	// A small pointer keeps cached conversation text out of process arguments.
 	note := fmt.Sprintf("Watcher event %d for session PID %d. Read with agents-cli master context %d %d.", event.ID, event.Session.PID, event.Session.PID, event.ID)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if !filepath.IsAbs(bin) || !strings.EqualFold(filepath.Base(bin), "codex.exe") {
-		return false, errors.New("expected absolute Codex executable path")
+		return false, wakeNotStarted{errors.New("expected absolute Codex executable path")}
 	}
 	probe := exec.CommandContext(ctx, bin, "queue", "--help")
 	probe.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	help, err := probe.Output()
 	if err != nil {
-		return false, fmt.Errorf("inspect Codex queue options: %w", err)
+		return false, wakeNotStarted{fmt.Errorf("inspect Codex queue options: %w", err)}
 	}
 	queueArgs := []string{"queue", "--thread", thread, "--message", note}
 	resume := false
@@ -123,7 +129,10 @@ func queueMasterWake(bin, thread string, event masterEvent) (bool, error) {
 	cmd := exec.CommandContext(ctx, bin, queueArgs...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	cmd.Stderr = os.Stderr
-	if err = cmd.Run(); err != nil {
+	if err = cmd.Start(); err != nil {
+		return false, wakeNotStarted{err}
+	}
+	if err = cmd.Wait(); err != nil {
 		return false, err
 	}
 	return resume, nil
