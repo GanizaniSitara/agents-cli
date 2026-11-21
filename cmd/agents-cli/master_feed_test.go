@@ -250,3 +250,32 @@ func TestOfflineMasterFeed(t *testing.T) {
 		}
 	}
 }
+
+func TestFinishedStopSurvivesUnavailableReads(t *testing.T) {
+	w, f := newWatchTracker(time.Second), newMasterFeed()
+	now := time.Now()
+	s := watchSample{Session: Session{PID: 1, State: "busy"}}
+	observe := func(sample watchSample) bool {
+		now = now.Add(time.Second)
+		wake := w.observe(sample, now)
+		f.observe(*w.entries[1], nil, false)
+		return wake
+	}
+	observe(s)
+	s.State, s.Phase = "idle", "finished"
+	observe(s)
+	if !observe(s) {
+		t.Fatal("missing completion")
+	}
+	stop, since := f.current[1], w.entries[1].Since
+	for i := 0; i < 3; i++ {
+		w.unavailable("reader reconnecting", now)
+		if observe(watchUnavailableSample(s, "retrying")) || f.current[1] != stop {
+			t.Fatal("unavailable read changed stop")
+		}
+	}
+	s.Phase = "idle"
+	if observe(s) || !w.entries[1].Attention || !w.entries[1].Stopped || w.entries[1].Since != since || stop == nil || f.current[1] != stop || f.next != 1 {
+		t.Fatal("lost or repeated completion")
+	}
+}

@@ -185,7 +185,7 @@ func TestWatchReaderFailureRetainsIdentityWithoutFalseState(t *testing.T) {
 		if e.Sample.PID != pid || e.Sample.RootStarted != "root" || e.Sample.HWND != uintptr(pid) {
 			t.Fatal("identity lost")
 		}
-		if e.Sample.State != "unknown" || e.Sample.Phase != "unknown" || e.Stopped || e.Attention || e.Sample.Working || e.Sample.PendingQuestions != 0 || e.Sample.Agents.Running != nil {
+		if e.Sample.State != "unknown" || e.Sample.Phase != "unknown" || !e.Stopped || !e.Attention || e.Sample.Working || e.Sample.PendingQuestions != 0 || e.Sample.Agents.Running != nil {
 			t.Fatalf("unavailable reader claims live status: %+v", e)
 		}
 	}
