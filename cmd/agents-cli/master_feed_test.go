@@ -201,7 +201,7 @@ func TestOfflineMasterFeed(t *testing.T) {
 	}
 	e.Parked = true
 	f.observe(e, nil)
-	if _, err = f.claim(1, a.ID); err == nil {
+	if err = f.claim(1, a.ID, acceptMasterStop); err == nil {
 		t.Fatal("parked reply")
 	}
 	e.Parked = false
@@ -212,7 +212,7 @@ func TestOfflineMasterFeed(t *testing.T) {
 	if err != nil || !b.ReadOnly || b.Session.PID != 2 {
 		t.Fatal(b, err)
 	}
-	if _, err = f.claim(2, b.ID); err == nil {
+	if err = f.claim(2, b.ID, acceptMasterStop); err == nil {
 		t.Fatal("mirror reply")
 	}
 	e.Sample.ReadOnly = false
@@ -222,10 +222,10 @@ func TestOfflineMasterFeed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = f.claim(3, c.ID); err != nil {
+	if err = f.claim(3, c.ID, acceptMasterStop); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = f.claim(3, c.ID); err == nil {
+	if err = f.claim(3, c.ID, acceptMasterStop); err == nil {
 		t.Fatal("duplicate reply")
 	}
 	for _, reason := range []string{"resumed", "muted", "resolved", "replaced", "removed"} {
@@ -248,7 +248,7 @@ func TestOfflineMasterFeed(t *testing.T) {
 		} else {
 			f.observe(changed, nil)
 		}
-		if _, err = f.claim(e.Sample.PID, old); err == nil {
+		if err = f.claim(e.Sample.PID, old, acceptMasterStop); err == nil {
 			t.Fatal(reason)
 		}
 	}
@@ -312,10 +312,35 @@ func TestDiscoveredAdoptedLaunchCannotBeClaimed(t *testing.T) {
 		}
 		f := newMasterFeed()
 		f.observe(watchEntry{Stopped: true, Attention: true, Sample: watchSample{Session: s}}, nil)
-		if _, err := f.claim(pid, f.next); err == nil || err.Error() != "read-only mirror" {
+		if err := f.claim(pid, f.next, acceptMasterStop); err == nil || err.Error() != "read-only mirror" {
 			t.Fatalf("claim: %v", err)
 		}
 		return
 	}
 	t.Fatal("fixture session missing")
+}
+
+func acceptMasterStop(watchSample) error { return nil }
+
+func TestMasterPreflightRejectionKeepsStop(t *testing.T) {
+	a := watchApp{tracker: newWatchTracker(time.Second), master: newMasterFeed()}
+	e := &watchEntry{Stopped: true, Attention: true, Sample: watchSample{Session: Session{PID: 42}, Phase: "waiting"}}
+	a.tracker.entries[42] = e
+	a.master.observe(*e, nil)
+	q := masterRequest{PID: 42, ID: a.master.next, Text: "reply"}
+	e.Sample.Phase = "working"
+	if err := a.masterDispatch(q, func(watchSample, string) error { t.Fatal("changed tracker reached transport"); return nil }); err == nil {
+		t.Fatal("changed tracker accepted")
+	}
+	e.Sample.Phase = "waiting"
+	reject := errors.New("target changed since stop")
+	if err := a.masterDispatch(q, func(watchSample, string) error { return reject }); err != reject {
+		t.Fatal(err)
+	}
+	if err := a.masterDispatch(q, func(watchSample, string) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.masterDispatch(q, func(watchSample, string) error { t.Fatal("delivered twice"); return nil }); err == nil {
+		t.Fatal("duplicate claim")
+	}
 }

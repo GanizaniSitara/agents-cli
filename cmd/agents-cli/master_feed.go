@@ -100,7 +100,7 @@ func (f *masterFeed) observeAt(e watchEntry, lines []string, now time.Time) {
 	}
 	ctx := masterLines(lines)
 	if old != nil && watchSameClickSession(old.event.Session, s) && old.event.Session.RootStarted == s.RootStarted &&
-		(old.event.Session.Phase == s.Phase || old.event.Session.Phase == "finished" && s.Phase == "idle") && old.event.Session.PendingQuestions == s.PendingQuestions && old.event.ReadOnly == s.ReadOnly && old.event.Session.MasterCompletion == s.MasterCompletion {
+		sameMasterPhase(old.event.Session, s) && old.event.Session.PendingQuestions == s.PendingQuestions && old.event.ReadOnly == s.ReadOnly && old.event.Session.MasterCompletion == s.MasterCompletion {
 		old.context = ctx
 		return
 	}
@@ -112,6 +112,10 @@ func (f *masterFeed) observeAt(e watchEntry, lines []string, now time.Time) {
 	f.current[s.PID] = &masterStop{event: masterEvent{f.next, s, excerpt, s.ReadOnly}, context: ctx}
 	close(f.changed)
 	f.changed = make(chan struct{})
+}
+
+func sameMasterPhase(stop, current watchSample) bool {
+	return stop.Phase == current.Phase || stop.Phase == "finished" && current.Phase == "idle"
 }
 
 func (f *masterFeed) forget(pid uint32) {
@@ -156,17 +160,21 @@ func (f *masterFeed) more(pid uint32, id uint64) ([]string, error) {
 	return append([]string(nil), s.context...), nil
 }
 
-// Claim once before dispatch. A transport with uncertain delivery must not retry.
-func (f *masterFeed) claim(pid uint32, id uint64) (watchSample, error) {
+// Serialize preflight and transport start with stop replacement. Once started,
+// delivery is uncertain and a second dispatch must be refused.
+func (f *masterFeed) claim(pid uint32, id uint64, start func(watchSample) error) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	s := f.current[pid]
 	if s == nil || s.event.ID != id || s.answered {
-		return watchSample{}, errors.New("stop expired")
+		return errors.New("stop expired")
 	}
 	if s.event.ReadOnly {
-		return watchSample{}, errors.New("read-only mirror")
+		return errors.New("read-only mirror")
+	}
+	if err := start(s.event.Session); err != nil {
+		return err
 	}
 	s.answered = true
-	return s.event.Session, nil
+	return nil
 }
