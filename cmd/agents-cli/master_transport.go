@@ -12,8 +12,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -103,7 +105,80 @@ type wakeNotStarted struct{ error }
 
 func (e wakeNotStarted) Unwrap() error { return e.error }
 
-func queueMasterWake(bin, thread string, event masterEvent) (bool, error) {
+// Prefer the profile containing the requested thread. The subscriber's
+// configured home is the fallback for threads without a local rollout yet.
+func masterHome(thread string) (string, error) {
+	user, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	home := os.Getenv("CODEX_HOME")
+	if home == "" {
+		home = filepath.Join(user, ".codex")
+	}
+	home, err = filepath.Abs(home)
+	if err != nil {
+		return "", err
+	}
+	if subscriptionUUID.MatchString(thread) {
+		for _, candidate := range []string{home, filepath.Join(user, ".codex"), filepath.Join(user, ".codex-second")} {
+			files, err := filepath.Glob(filepath.Join(candidate, "sessions", "*", "*", "*", "rollout-*-"+thread+".jsonl"))
+			if err != nil {
+				return "", err
+			}
+			if len(files) > 0 {
+				return candidate, nil
+			}
+		}
+	}
+	return home, nil
+}
+
+var queueResumeOption = regexp.MustCompile(`(?m)^\s*(?:-[[:alnum:]],\s*)?--resume(?:[ \t\r]|$)`)
+
+type queueCapability struct {
+	mtime  time.Time
+	resume bool
+}
+type queueCapabilities struct {
+	sync.Mutex
+	byPath map[string]queueCapability
+}
+
+var masterQueueOptions queueCapabilities
+
+func (c *queueCapabilities) resume(bin string, probe func() ([]byte, error)) (bool, error) {
+	c.Lock()
+	defer c.Unlock()
+	info, err := os.Stat(bin)
+	if err != nil {
+		return false, err
+	}
+	path := strings.ToLower(filepath.Clean(bin))
+	if entry, ok := c.byPath[path]; ok && entry.mtime.Equal(info.ModTime()) {
+		return entry.resume, nil
+	}
+	help, err := probe()
+	if err != nil {
+		return false, err
+	}
+	resume := queueResumeOption.Match(help)
+	if c.byPath == nil {
+		c.byPath = make(map[string]queueCapability)
+	}
+	c.byPath[path] = queueCapability{info.ModTime(), resume}
+	return resume, nil
+}
+
+func masterQueueCommand(ctx context.Context, cfg subscriptionConfig, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, cfg.Binary, args...)
+	cmd.Env = append(os.Environ(), "CODEX_HOME="+cfg.Home)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	return cmd
+}
+
+func queueMasterWake(cfg subscriptionConfig, event masterEvent) (bool, error) {
+	bin := cfg.Binary
 	// A small pointer keeps cached conversation text out of process arguments.
 	note := fmt.Sprintf("Watcher event %d for session PID %d. Read with agents-cli master context %d %d.", event.ID, event.Session.PID, event.Session.PID, event.ID)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -111,23 +186,22 @@ func queueMasterWake(bin, thread string, event masterEvent) (bool, error) {
 	if !filepath.IsAbs(bin) || !strings.EqualFold(filepath.Base(bin), "codex.exe") {
 		return false, wakeNotStarted{errors.New("expected absolute Codex executable path")}
 	}
-	probe := exec.CommandContext(ctx, bin, "queue", "--help")
-	probe.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	help, err := probe.Output()
+	if cfg.Home == "" {
+		var err error
+		cfg.Home, err = masterHome(cfg.Thread)
+		if err != nil {
+			return false, wakeNotStarted{err}
+		}
+	}
+	resume, err := masterQueueOptions.resume(bin, masterQueueCommand(ctx, cfg, "queue", "--help").Output)
 	if err != nil {
 		return false, wakeNotStarted{fmt.Errorf("inspect Codex queue options: %w", err)}
 	}
-	queueArgs := []string{"queue", "--thread", thread, "--message", note}
-	resume := false
-	for _, line := range strings.Split(string(help), "\n") {
-		if strings.TrimSpace(line) == "--resume" {
-			resume = true
-			queueArgs = append(queueArgs, "--resume")
-			break
-		}
+	queueArgs := []string{"queue", "--thread", cfg.Thread, "--message", note}
+	if resume {
+		queueArgs = append(queueArgs, "--resume")
 	}
-	cmd := exec.CommandContext(ctx, bin, queueArgs...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd := masterQueueCommand(ctx, cfg, queueArgs...)
 	cmd.Stderr = os.Stderr
 	if err = cmd.Start(); err != nil {
 		return false, wakeNotStarted{err}
@@ -159,7 +233,7 @@ func masterClient(args []string) error {
 		if json.Unmarshal(out, &r) != nil || r.Event == nil {
 			return errors.New("missing watcher event")
 		}
-		resume, err := queueMasterWake(args[1], args[2], *r.Event)
+		resume, err := queueMasterWake(subscriptionConfig{Binary: args[1], Thread: args[2]}, *r.Event)
 		if err != nil {
 			return err
 		}
