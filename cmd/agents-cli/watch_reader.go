@@ -78,3 +78,33 @@ func (entry *watchEntry) unavailable(reason string, now time.Time) {
 	entry.Sample = watchUnavailableSample(entry.Sample, reason)
 	entry.Candidate = time.Time{}
 }
+
+func watchConsoleTimeout(e *watchReaderError) uint32 {
+	if e == nil || e.Code != "WR104" {
+		return 0
+	}
+	switch e.Stage {
+	case "read.attach", "read.title", "read.open", "read.bounds", "read.screen":
+		return e.PID
+	}
+	return 0
+}
+
+// Both desktop fields are empty when the replacement worker skips its
+// desktop query. A completed lookup supplies a label even for an unknown ID.
+func restoreWatchDesktop(s *watchSample, previous *watchEntry) {
+	if previous == nil || s.Desktop != "" || s.DesktopID != "" {
+		return
+	}
+	old := previous.Sample
+	if s.RootStarted != "" && s.RootStarted == old.RootStarted && s.HWND == old.HWND && s.WindowStarted == old.WindowStarted {
+		s.Desktop, s.DesktopID = old.Desktop, old.DesktopID
+	}
+}
+
+func watchDesktopRetry(e *watchReaderError) time.Time {
+	if e != nil && e.Code == "WR104" && (e.Stage == "desktop" || e.Stage == "read.desktop") {
+		return e.Time.Add(30 * time.Second)
+	}
+	return time.Time{}
+}

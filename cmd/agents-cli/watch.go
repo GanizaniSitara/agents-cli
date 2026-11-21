@@ -77,6 +77,7 @@ type watchApp struct {
 	policyAttempts    watchPolicyAttempts
 	problemCode       string
 	readerStage       string
+	desktopRetryAt    time.Time
 	lastReaderError   *watchReaderError
 	lastConsoleError  *watchReaderError
 	readerErrorCounts map[string]uint64
@@ -117,7 +118,15 @@ func runWatch(args []string) error {
 		if len(args) >= 4 {
 			dir = args[3]
 		}
-		return watchWorker(uint32(after), uint32(cooldown), dir)
+		var desktopRetryAt time.Time
+		if len(args) > 4 {
+			millis, err := strconv.ParseInt(args[4], 10, 64)
+			if err != nil {
+				return err
+			}
+			desktopRetryAt = time.UnixMilli(millis)
+		}
+		return watchWorker(uint32(after), uint32(cooldown), dir, desktopRetryAt)
 	}
 	help := len(args) == 1
 	for _, arg := range args[1:] {
@@ -331,13 +340,18 @@ func runWatch(args []string) error {
 // One persistent detached copy attaches sequentially, reusing the established
 // classifier. There is no per-window/per-tick process creation. Its watchdog
 // bounds even a blocked Windows syscall, independently of the parent's heartbeat.
-func watchWorker(afterPID, cooldownPID uint32, dir string) error {
+func watchWorker(afterPID, cooldownPID uint32, dir string, desktopRetryAt time.Time) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	windows.SetPriorityClass(windows.CurrentProcess(), windows.BELOW_NORMAL_PRIORITY_CLASS)
 	initialDeadline := time.AfterFunc(watchReadDeadline, func() { os.Exit(2) })
-	manager, release := openWatchDesktopManager()
-	defer release()
+	var manager *watchDesktopManager
+	var release func()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
 	drain, unhook, hooked := watchConsoleEvents()
 	defer unhook()
 	initialDeadline.Stop()
@@ -365,8 +379,14 @@ func watchWorker(afterPID, cooldownPID uint32, dir string) error {
 		if err := watchPublishProgress(batch, &published, encoder.Encode, deadline.Reset); err != nil {
 			return err
 		}
-		desktops = watchDesktops()
-		batch.Desktops, batch.CurrentDesktop = desktops, watchCurrentDesktop()
+		desktopDeferred := scanStarted.Before(desktopRetryAt)
+		if !desktopDeferred {
+			if release == nil {
+				manager, release = openWatchDesktopManager()
+			}
+			desktops = watchDesktops()
+			batch.Desktops, batch.CurrentDesktop = desktops, watchCurrentDesktop()
+		}
 		batch.Stage = "discovery"
 		adopted := readAdopted()
 		namingEnabled := loadWatchSettings(dir).SuggestSessionNames
@@ -488,7 +508,10 @@ func watchWorker(afterPID, cooldownPID uint32, dir string) error {
 				s.classifyScreen(r.Lines)
 			}
 			desktopID, desktop := previous.sample.DesktopID, previous.sample.Desktop
-			if previous.sample.RootStarted != rootStarted.Format(time.RFC3339Nano) || previous.sample.HWND != hwnd || time.Since(previous.desktopRead) >= 5*time.Second {
+			if desktopDeferred {
+				// The parent retains the last desktop across worker replacements.
+				desktopID, desktop = "", ""
+			} else if previous.sample.RootStarted != rootStarted.Format(time.RFC3339Nano) || previous.sample.HWND != hwnd || time.Since(previous.desktopRead) >= 5*time.Second {
 				if err := step("read.desktop"); err != nil {
 					return err
 				}
@@ -628,7 +651,9 @@ func (a *watchApp) collect() {
 		a.problemCode = failure.Code
 		a.recordReaderError(*failure)
 		a.readerRestarts++
-		if failure.Code == "WR104" && a.readingPID != 0 && strings.HasPrefix(a.readerStage, "read") {
+		if retryAt := watchDesktopRetry(a.lastReaderError); !retryAt.IsZero() {
+			a.desktopRetryAt = retryAt
+		} else if watchConsoleTimeout(a.lastReaderError) != 0 {
 			if entry := a.tracker.entries[a.readingPID]; entry != nil {
 				entry.unavailable("console timed out; cooling down", time.Now())
 			}
@@ -655,11 +680,8 @@ func (a *watchApp) readWorker() (result error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	var cooldownPID uint32
-	if a.lastReaderError != nil && a.lastReaderError.Code == "WR104" && strings.HasPrefix(a.lastReaderError.Stage, "read") {
-		cooldownPID = a.lastReaderError.PID
-	}
-	cmd := exec.CommandContext(ctx, exe, "_watch-worker", strconv.FormatUint(uint64(a.readingPID), 10), strconv.FormatUint(uint64(cooldownPID), 10), a.dir)
+	cooldownPID := watchConsoleTimeout(a.lastReaderError)
+	cmd := exec.CommandContext(ctx, exe, "_watch-worker", strconv.FormatUint(uint64(a.readingPID), 10), strconv.FormatUint(uint64(cooldownPID), 10), a.dir, strconv.FormatInt(a.desktopRetryAt.UnixMilli(), 10))
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.DETACHED_PROCESS | windows.BELOW_NORMAL_PRIORITY_CLASS, HideWindow: true}
 	if output, err := os.OpenFile(filepath.Join(a.dir, "watcher.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600); err == nil {
 		cmd.Stderr = output
@@ -762,6 +784,7 @@ func (a *watchApp) readWorker() (result error) {
 				}
 			}
 			for _, s := range batch.Samples {
+				restoreWatchDesktop(&s, a.tracker.entries[s.PID])
 				lines := s.MasterLines
 				s.MasterLines = nil
 				alive[s.PID] = true
