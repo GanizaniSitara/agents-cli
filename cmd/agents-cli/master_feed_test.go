@@ -449,3 +449,58 @@ func TestMasterQueueProfileAndCapability(t *testing.T) {
 		t.Fatal("stale capability", err)
 	}
 }
+
+func TestMasterWakeWaitDeadline(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "m.sock")
+	t.Setenv("AGENTS_MASTER_SOCKET", socket)
+	feed := newMasterFeed()
+	listener, err := masterListen(socket, feed, func(masterRequest) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if _, err = masterExchange(masterRequest{Op: "wait"}, 30*time.Millisecond); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("idle wake: %v", err)
+	}
+	feed.observe(watchEntry{Stopped: true, Attention: true, Sample: watchSample{Session: Session{PID: 7}}}, nil)
+	got, err := masterExchange(masterRequest{Op: "wait"}, time.Second)
+	if err != nil || got.Event == nil || got.Event.Session.PID != 7 {
+		t.Fatal(got, err)
+	}
+}
+
+func TestMasterSubscribeSerializesConflictingTargets(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("USERPROFILE", dir)
+	t.Setenv("CODEX_HOME", dir)
+	path := filepath.Join(dir, "master-subscription.json")
+	type result struct {
+		cfg subscriptionConfig
+		err error
+	}
+	start := make(chan struct{})
+	results := make(chan result, 2)
+	for _, thread := range []string{"first", "second"} {
+		go func() {
+			<-start
+			cfg, err := updateMasterSubscription(path, "codex.exe", thread)
+			results <- result{cfg, err}
+		}()
+	}
+	close(start)
+	a, b := <-results, <-results
+	if a.err != nil {
+		a, b = b, a
+	}
+	if a.err != nil || b.err == nil || !strings.Contains(b.err.Error(), "unsubscribe") {
+		t.Fatalf("conflicting subscriptions: %v, %v", a, b)
+	}
+	var onDisk subscriptionConfig
+	if err := subscriptionRead(path, &onDisk); err != nil || onDisk != a.cfg {
+		t.Fatal(onDisk, err)
+	}
+	again, err := updateMasterSubscription(path, a.cfg.Binary, a.cfg.Thread)
+	if err != nil || again.Generation != a.cfg.Generation {
+		t.Fatal(again, err)
+	}
+}
