@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -59,7 +60,8 @@ func TestAttachWatchdogIncludesStdin(t *testing.T) {
 	}
 	defer r.Close()
 	defer w.Close()
-	cmd := exec.CommandContext(ctx, os.Args[0], "_attach", "inject", "0", "0")
+	identity := strconv.Itoa(os.Getpid()) + ":" + startTime(uint32(os.Getpid())).Format(time.RFC3339Nano)
+	cmd := exec.CommandContext(ctx, os.Args[0], "_attach", "inject", identity, "0")
 	cmd.Env = append(os.Environ(), "AGENTS_CLI_TEST_DEADLINE=1")
 	cmd.Stdin = r
 	start := time.Now()
@@ -77,7 +79,7 @@ func TestConsoleHelperHonoursParentDeadline(t *testing.T) {
 	operationContext = ctx
 	defer func() { operationContext = previous }()
 	start := time.Now()
-	_, err := runHelper("peek", "0")
+	_, err := runHelper("peek", strconv.Itoa(os.Getpid()))
 	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > time.Second {
 		t.Fatalf("helper did not honour overall deadline: elapsed=%s err=%v", time.Since(start), err)
 	}
@@ -85,7 +87,7 @@ func TestConsoleHelperHonoursParentDeadline(t *testing.T) {
 
 // A writer that never closes stdin used to strand send before discovery.
 func TestSendDeadlineIncludesStdin(t *testing.T) {
-	t.Setenv("LOCALAPPDATA",t.TempDir())
+	t.Setenv("LOCALAPPDATA", t.TempDir())
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	r, w, err := os.Pipe()

@@ -34,8 +34,8 @@ type masterResponse struct {
 }
 
 func masterListen(path string, f *masterFeed, reply func(masterRequest) error) (net.Listener, error) {
-	if !filepath.IsAbs(path) {
-		return nil, errors.New("master socket requires an absolute path in a private local directory")
+	if err := validateMasterSocket(path); err != nil {
+		return nil, err
 	}
 	l, err := net.Listen("unix", path)
 	if err != nil {
@@ -282,6 +282,9 @@ func masterExchange(q masterRequest, timeout time.Duration) (masterResponse, err
 		socket = filepath.Join(dir, "master.sock")
 	}
 	dial := net.Dialer{Timeout: 2 * time.Second}
+	if err := validateMasterSocket(socket); err != nil {
+		return r, err
+	}
 	if timeout > 0 {
 		dial.Deadline = time.Now().Add(timeout)
 	}
