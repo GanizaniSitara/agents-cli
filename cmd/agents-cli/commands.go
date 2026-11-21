@@ -252,7 +252,19 @@ var pastedContentRe = regexp.MustCompile(`(?i)\[pasted (content|text)`)
 // Retry only when the last input prompt still contains our text or a paste
 // pill. Transcript text, unknown screens and permission menus are not evidence
 // that Enter was swallowed.
-func hasUnsubmittedInput(text string, lines []string) bool {
+func hasUnsubmittedInput(text string, lines []string, cursorRow ...int) bool {
+	if len(cursorRow) > 0 {
+		row := cursorRow[0]
+		if row < 0 || row >= len(lines) {
+			return false
+		}
+		// Only the cursor's input row is evidence; never search quoted history.
+		lines = lines[row : row+1]
+	} else if composer, ok := screenComposer("other", lines); ok {
+		lines = lines[composer.start:composer.end]
+	} else {
+		return false
+	}
 	prefix := []rune(strings.TrimSpace(strings.SplitN(text, "\n", 2)[0]))
 	if len(prefix) > 30 {
 		prefix = prefix[:30]
@@ -274,7 +286,7 @@ func hasUnsubmittedInput(text string, lines []string) bool {
 // Returns true if a busy marker is visible (Working, spinners, esc to interrupt),
 // if a prompt dialog appeared, or if the composer cleared back to an idle prompt without
 // the unsubmitted paste/text.
-func isSubmitted(tool, text string, lines []string) bool {
+func isSubmitted(tool, text string, lines []string, cursorRow ...int) bool {
 	tail := trimBlankTail(lines)
 	if len(tail) == 0 {
 		return false
@@ -282,7 +294,7 @@ func isSubmitted(tool, text string, lines []string) bool {
 	if len(tail) > 18 {
 		tail = tail[len(tail)-18:]
 	}
-	if hasUnsubmittedInput(text, tail) {
+	if hasUnsubmittedInput(text, lines, cursorRow...) {
 		return false
 	}
 
@@ -355,7 +367,7 @@ func (v submissionVerifier) waitFor(s *Session, text string, timeout time.Durati
 			}
 			return false
 		}
-		if isSubmitted(s.Tool, text, r.Lines) {
+		if isSubmitted(s.Tool, text, r.Lines, r.ComposerStartRow) {
 			return true
 		}
 		if !v.now().Before(deadline) {
@@ -374,7 +386,7 @@ func (v submissionVerifier) verify(s *Session, text string) bool {
 	// Re-read immediately before retrying so a dialog or failed screen read
 	// cannot cause an unsolicited Enter.
 	r, err := v.peek(s.PID, 0)
-	if err != nil || guessState(s.Tool, r.Lines) == "prompt" || !hasUnsubmittedInput(text, r.Lines) {
+	if err != nil || guessState(s.Tool, r.Lines) == "prompt" || !hasUnsubmittedInput(text, r.Lines, r.ComposerStartRow) {
 		return false
 	}
 	if err := v.key(s.PID, s.Tool, "enter"); err != nil {

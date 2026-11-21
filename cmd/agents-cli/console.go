@@ -21,11 +21,12 @@ import (
 // ---- parent side: run the hidden helper -----------------------------------
 
 type peekResult struct {
-	accessDenied bool
-	Title        string   `json:"title"`
-	Lines        []string `json:"lines"`
-	Width        int      `json:"width"`
-	Error        string   `json:"error,omitempty"`
+	accessDenied     bool
+	Title            string   `json:"title"`
+	Lines            []string `json:"lines"`
+	Width            int      `json:"width"`
+	ComposerStartRow int      `json:"composer_start_row"`
+	Error            string   `json:"error,omitempty"`
 }
 
 // runHelper re-executes this binary as a detached child so it can attach to
@@ -304,7 +305,7 @@ func doPeekOnce(pid uint32, above int) *peekResult {
 }
 
 func doPeekProgress(pid uint32, above int, progress func(string) error) *peekResult {
-	r := &peekResult{Lines: []string{}}
+	r := &peekResult{Lines: []string{}, ComposerStartRow: -1}
 	step := func(stage string) bool {
 		if err := progress(stage); err != nil {
 			r.Error = err.Error()
@@ -355,6 +356,7 @@ func doPeekProgress(pid uint32, above int, progress func(string) error) *peekRes
 	if top < 0 {
 		top = 0
 	}
+	r.ComposerStartRow = int(info.Cursor.Y) - top
 	// Read the visible rectangle in one bounded syscall, rather than one RPC
 	// per row. This matters when the watcher samples dozens of consoles.
 	count := width * (int(info.Window.Bottom) - top + 1)

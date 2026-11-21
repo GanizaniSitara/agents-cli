@@ -20,6 +20,25 @@ func TestWatchForegroundSubmissionBypassesScreenCache(t *testing.T) {
 	}
 }
 
+func TestSubmissionIgnoresQuotedTranscriptOutsideCursor(t *testing.T) {
+	lines := []string{"> run the task", "Thinking about run the task", "output", "› "}
+	if hasUnsubmittedInput("run the task", lines, 3) || hasUnsubmittedInput("run the task", lines, -1) {
+		t.Fatal("quoted transcript treated as input")
+	}
+	lines[3] = "› run the task"
+	if !hasUnsubmittedInput("run the task", lines, 3) {
+		t.Fatal("cursor draft missed")
+	}
+	for _, line := range []string{"Thinking about the result", "Working (from an example)", "The spinner was ⠋ yesterday"} {
+		if spinnerRe.MatchString(line) {
+			t.Fatalf("transcript matched busy marker: %q", line)
+		}
+	}
+	if !spinnerRe.MatchString("⠋ Thinking") || !spinnerRe.MatchString("esc to interrupt") {
+		t.Fatal("active marker missed")
+	}
+}
+
 func TestWatchFocusedReadPrecedesBackgroundWithoutReorderingRest(t *testing.T) {
 	sessions := []Session{{PID: 1}, {PID: 2}, {PID: 3}, {PID: 4}}
 	ordered := watchPreferRead(sessions, 3)
