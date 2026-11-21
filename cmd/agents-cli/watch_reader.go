@@ -2,6 +2,11 @@ package main
 
 import "time"
 
+// Send failures independently of scan completion: the worker may die on its next read.
+func watchPublishFailure(batch watchBatch, failure watchReaderError, encode func(any) error) error {
+	return encode(watchBatch{Partial: true, Stage: batch.Stage, ReadingPID: batch.ReadingPID, ReadingRoot: batch.ReadingRoot, Failures: []watchReaderError{failure}})
+}
+
 const watchReadDeadline = 4 * time.Second
 
 // Allow a bounded read, the normal two-second pause and scheduling slack.
