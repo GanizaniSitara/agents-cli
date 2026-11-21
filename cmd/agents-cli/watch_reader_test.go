@@ -247,3 +247,24 @@ func TestReaderCooldownAndDesktopRecovery(t *testing.T) {
 		t.Fatal("inherited reused PID's desktop")
 	}
 }
+
+func TestDiscoveryProgressBeforeEachCommandRead(t *testing.T) {
+	m := procMap{11: {PID: 11, Name: "node.exe"}, 12: {PID: 12, Name: "cmd.exe"}, 13: {PID: 13, Name: "unrelated.exe"}}
+	seen := map[uint32]int{}
+	err := m.fillCmd(func(pid uint32) error { seen[pid]++; return nil })
+	if err != nil || seen[11] != 1 || seen[12] != 1 || len(seen) != 2 {
+		t.Fatal(seen, err)
+	}
+	stop := fmt.Errorf("closed progress pipe")
+	for _, p := range m {
+		p.Cmd = "unread"
+	}
+	if err = m.fillCmd(func(uint32) error { return stop }); err != stop {
+		t.Fatal(err)
+	}
+	for _, p := range m {
+		if p.Cmd != "unread" {
+			t.Fatal("continued after progress failure")
+		}
+	}
+}
