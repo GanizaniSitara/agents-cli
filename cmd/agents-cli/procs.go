@@ -306,12 +306,18 @@ func isGeminiCLICommand(cmd string) bool {
 
 // fillCmd reads the command line for every process whose classification or
 // chain position depends on it.
-func (m procMap) fillCmd() {
+func (m procMap) fillCmd(progress func(uint32) error) error {
 	for _, p := range m {
 		if needsCmd[p.Name] {
+			if progress != nil {
+				if err := progress(p.PID); err != nil {
+					return err
+				}
+			}
 			p.Cmd = strings.ToLower(commandLine(p.PID))
 		}
 	}
+	return nil
 }
 
 func (p *proc) creationTime() time.Time {

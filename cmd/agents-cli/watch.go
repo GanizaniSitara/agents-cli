@@ -388,6 +388,9 @@ func watchWorker(afterPID, cooldownPID uint32, dir string, desktopRetryAt time.T
 			batch.Desktops, batch.CurrentDesktop = desktops, watchCurrentDesktop()
 		}
 		batch.Stage = "discovery"
+		if err := watchPublishProgress(batch, &published, encoder.Encode, deadline.Reset); err != nil {
+			return err
+		}
 		adopted := readAdopted()
 		namingEnabled := loadWatchSettings(dir).SuggestSessionNames
 		names := watchReadNames(dir)
@@ -397,7 +400,13 @@ func watchWorker(afterPID, cooldownPID uint32, dir string, desktopRetryAt time.T
 		eventCount += uint64(len(dirty))
 		batch.ConsoleEvents = eventCount
 		if time.Now().After(nextDiscovery) {
-			found, _, err := discover(discoverOpts{})
+			found, _, err := discover(discoverOpts{progress: func(pid uint32) error {
+				batch.Stage, batch.ReadingPID = "discovery", pid
+				if pid != 0 {
+					batch.Stage = "discovery.command-line"
+				}
+				return watchPublishProgress(batch, &published, encoder.Encode, deadline.Reset)
+			}})
 			if err != nil {
 				batch.Error = err.Error()
 				batch.Failures = append(batch.Failures, watchReaderError{Code: "WR107", Stage: "discovery", Detail: batch.Error})

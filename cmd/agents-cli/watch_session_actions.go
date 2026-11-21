@@ -73,7 +73,7 @@ func watchActionTarget(dir, ref string) (watchReceipt, watchSample, error) {
 		if err != nil {
 			return receipt, sample, err
 		}
-		processes.fillCmd()
+		processes.fillCmd(nil)
 		sample, err = watchResolveSelf(receipt.Sessions, processes.selfRoot(), os.Getenv("CODEX_THREAD_ID"), commandLine)
 		if err != nil {
 			return receipt, sample, err

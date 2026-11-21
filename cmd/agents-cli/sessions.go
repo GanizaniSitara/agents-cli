@@ -39,6 +39,7 @@ type Session struct {
 }
 
 type discoverOpts struct {
+	progress    func(uint32) error // PID before a command-line read, zero when the loop completes
 	includeDead bool
 	withScreen  bool // peek each session for title + state
 	toolFilter  string
@@ -49,7 +50,14 @@ func discover(opts discoverOpts) ([]Session, procMap, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	procs.fillCmd()
+	if err := procs.fillCmd(opts.progress); err != nil {
+		return nil, nil, err
+	}
+	if opts.progress != nil {
+		if err := opts.progress(0); err != nil {
+			return nil, nil, err
+		}
+	}
 	selfRoot := procs.selfRoot()
 	selfSess := callerSessionID(procs)
 
