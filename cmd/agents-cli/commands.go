@@ -186,6 +186,13 @@ func cmdSend(args []string) (result error) {
 		audit.sent(s, "inject", enter, submitted)
 		return nil
 	}
+	screen, err := peek(s.PID, 0)
+	if err != nil {
+		return err
+	}
+	if err = guardComposerDraft(s.Tool, screen.Lines); err != nil {
+		return err
+	}
 	enter := !p.boolean("no-enter")
 	send := inject
 	if s.Tool == "gemini" {

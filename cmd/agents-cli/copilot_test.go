@@ -132,7 +132,7 @@ func TestCopilotSendWithFakeConsole(t *testing.T) {
 					return nil
 				},
 				peek: func(pid uint32, above int) (*peekResult, error) {
-					if outcome == "muted" {
+					if outcome == "muted" && pasted {
 						t.Fatal("muted console polled")
 					}
 					if pid != 42 || above != 0 {

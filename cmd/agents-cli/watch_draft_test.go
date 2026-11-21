@@ -45,3 +45,23 @@ func TestIdleComposerWithTypedCharacter(t *testing.T) {
 		}
 	}
 }
+
+func TestSendDraftGuard(t *testing.T) {
+	for _, tc := range []struct {
+		tool  string
+		lines []string
+	}{
+		{"claude", []string{"────────", "> x", "────────"}},
+		{"codex", []string{"› Ask Codex to refactor this"}},
+		{"codex", []string{"›", "  wrapped draft", "  model · Context 45% left"}},
+		{"other", []string{"> x"}},
+		{"copilot", copilotScreen(" x", "? help")},
+	} {
+		if err := guardComposerDraft(tc.tool, tc.lines); err == nil || err.Error() != "composer has a draft" {
+			t.Errorf("%s: %v", tc.tool, err)
+		}
+	}
+	if err := guardComposerDraft("codex", []string{"› Ask Codex to do anything"}); err != nil {
+		t.Fatal(err)
+	}
+}

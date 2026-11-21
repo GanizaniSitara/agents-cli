@@ -304,8 +304,8 @@ typing. Watch-mode polling creates no send audit events.
 
 For generic console sends (including Claude), an explicit `send` with Enter
 performs bounded screen checks to verify delivery even when polling is muted.
-It does not change the mute setting or emit the screen contents. Copilot's
-separate transport retains its no-screen-check behavior while muted.
+It does not change the mute setting or emit the screen contents. An explicit console send checks for an existing draft before pasting, including
+when polling is muted.
 
 `ls` and `tail` are passive local console reads: they do not prompt the target
 model. Model tokens are spent only if a coordinator interprets their output.
@@ -450,7 +450,7 @@ backoff (up to 3 retries) instead of leaving the text unsubmitted. Busy and
 menu screens are never retried: a second Enter could select a model or approve
 a tool. If `submitted` is false or a console check fails, inspect `tail`
 before retrying. `--no-enter` only pastes and returns `submitted: false`.
-Muted sessions skip screen checks and cannot confirm submission. For unmuted
+Muted sessions skip post-paste screen checks and cannot confirm submission. For unmuted
 sessions, sending while busy or in a menu is refused; use `wait` or `key` first.
 
 `key enter`, `escape`, `up` and `down` use ordinary Win32 key events. Enter uses

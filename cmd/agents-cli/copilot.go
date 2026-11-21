@@ -107,14 +107,15 @@ var liveCopilotConsole = copilotConsole{
 }
 
 func (c copilotConsole) send(s *Session, text string, enter bool) (bool, error) {
-	if !s.PollingMuted {
-		r, err := c.peek(s.PID, 0)
-		if err != nil {
-			return false, err
-		}
-		if copilotMenu(r.Lines) || copilotState(r.Lines) == "busy" {
-			return false, fmt.Errorf("Copilot is busy or showing a menu; inspect tail and use wait or key before sending")
-		}
+	r, err := c.peek(s.PID, 0)
+	if err != nil {
+		return false, err
+	}
+	if copilotMenu(r.Lines) || copilotState(r.Lines) == "busy" {
+		return false, fmt.Errorf("Copilot is busy or showing a menu; inspect tail and use wait or key before sending")
+	}
+	if err := guardComposerDraft("copilot", r.Lines); err != nil {
+		return false, err
 	}
 	if err := c.paste(s.PID, text); err != nil {
 		return false, err
