@@ -502,7 +502,7 @@ func watchWorker(afterPID, cooldownPID uint32, dir string) error {
 				if s.Tool == "vibe" {
 					sample.MasterPrompt = vibePermissionKey(r.Lines)
 				}
-				if s.Source == "adopted" && s.Tool == "other" && strings.Contains(strings.ToLower(s.Name), "codex") {
+				if s.ReadOnly && strings.Contains(strings.ToLower(s.Name), "codex") {
 					sample.MasterCompletion = mirrorCompletion(r.Lines)
 				}
 			}
@@ -767,7 +767,7 @@ func (a *watchApp) readWorker() (result error) {
 					a.queueEvent(s)
 				}
 				if a.master != nil {
-					a.master.observe(*a.tracker.entries[s.PID], lines, s.Source == "adopted" || s.Tool == "other")
+					a.master.observe(*a.tracker.entries[s.PID], lines)
 				}
 				if a.policyAttempts != nil && a.policyAttempts.ready(s, settings.InterruptPolicyBlock) {
 					select {

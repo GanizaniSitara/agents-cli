@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -40,7 +41,7 @@ func TestMasterSubscriptionReconnect(t *testing.T) {
 	wake := func(_, _ string, e masterEvent) (bool, error) { sent = append(sent, e.ID); return true, nil }
 	feed := newMasterFeed()
 	add := func(pid uint32, thread string) {
-		feed.observe(watchEntry{Attention: true, Stopped: true, Sample: watchSample{Session: Session{Tool: "codex", ThreadID: thread, PID: pid}}}, []string{"❯ 1. Yes"}, false)
+		feed.observe(watchEntry{Attention: true, Stopped: true, Sample: watchSample{Session: Session{Tool: "codex", ThreadID: thread, PID: pid}}}, []string{"❯ 1. Yes"})
 	}
 	add(1, "old")
 	start := func(stamp string) func() {
@@ -82,17 +83,17 @@ func TestMasterSubscriptionReconnect(t *testing.T) {
 	stateAt("second", 102, 2)
 	add(5, "new-worker")
 	stateAt("second", 103, 3)
-	m := watchEntry{Stopped: true, Attention: true, Sample: watchSample{Session: Session{PID: 17, Tool: "other", State: "idle", Name: "Mac Codex (view)"}, RootStarted: "fixture"}}
-	feed.observe(m, nil, true)
+	m := watchEntry{Stopped: true, Attention: true, Sample: watchSample{Session: Session{PID: 17, ReadOnly: true, Tool: "other", State: "idle", Name: "Mac Codex (view)"}, RootStarted: "fixture"}}
+	feed.observe(m, nil)
 	stateAt("second", 104, 3)
 	m.Sample.MasterCompletion = "Worked for 1m • 08:32"
-	feed.observe(m, nil, true)
+	feed.observe(m, nil)
 	stateAt("second", 105, 4)
 	feed.forget(17)
-	feed.observe(m, nil, true)
+	feed.observe(m, nil)
 	stateAt("second", 106, 4)
 	m.Sample.MasterCompletion = "Worked for 2m • 08:36"
-	feed.observe(m, nil, true)
+	feed.observe(m, nil)
 	stateAt("second", 107, 5)
 	stop()
 	if len(sent) != 5 || sent[0] != 3 || sent[1] != 4 || sent[2] != 103 || sent[3] != 105 || sent[4] != 107 {
@@ -143,9 +144,9 @@ func TestMasterTransportCLI(t *testing.T) {
 		return response, err
 	}
 	add := func(pid uint32, mirror bool) {
-		e := &watchEntry{Attention: true, Stopped: true, Sample: watchSample{Session: Session{PID: pid, Tool: "codex"}, RootStarted: "fixture"}}
+		e := &watchEntry{Attention: true, Stopped: true, Sample: watchSample{Session: Session{PID: pid, ReadOnly: mirror, Tool: "codex"}, RootStarted: "fixture"}}
 		app.tracker.entries[pid] = e
-		app.master.observe(*e, []string{"Question from fixture", "› ignored"}, mirror)
+		app.master.observe(*e, []string{"Question from fixture", "› ignored"})
 	}
 	add(11, false)
 	r, err := run("", "wait", "0")
@@ -183,12 +184,12 @@ func TestOfflineMasterFeed(t *testing.T) {
 	e := watchEntry{Stopped: true, Attention: true, Sample: watchSample{Session: Session{PID: 1}, RootStarted: "first"}}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	f.observe(e, []string{"one", "two", "three", "four", "five", "› Ask Codex to do anything"}, false)
+	f.observe(e, []string{"one", "two", "three", "four", "five", "› Ask Codex to do anything"})
 	a, err := f.wait(ctx, 0)
 	if err != nil || len(a.Lines) != 4 || a.Lines[0] != "two" {
 		t.Fatal(a, err)
 	}
-	f.observe(e, []string{"cached context"}, false)
+	f.observe(e, []string{"cached context"})
 	lines, err := f.more(1, a.ID)
 	if err != nil || len(lines) != 1 || lines[0] != "cached context" {
 		t.Fatal(lines, err)
@@ -199,13 +200,14 @@ func TestOfflineMasterFeed(t *testing.T) {
 		t.Fatal("duplicate event", err)
 	}
 	e.Parked = true
-	f.observe(e, nil, false)
+	f.observe(e, nil)
 	if _, err = f.claim(1, a.ID); err == nil {
 		t.Fatal("parked reply")
 	}
 	e.Parked = false
+	e.Sample.ReadOnly = true
 	e.Sample.PID = 2
-	f.observe(e, []string{"mirror question"}, true)
+	f.observe(e, []string{"mirror question"})
 	b, err := f.wait(ctx, a.ID)
 	if err != nil || !b.ReadOnly || b.Session.PID != 2 {
 		t.Fatal(b, err)
@@ -213,8 +215,9 @@ func TestOfflineMasterFeed(t *testing.T) {
 	if _, err = f.claim(2, b.ID); err == nil {
 		t.Fatal("mirror reply")
 	}
+	e.Sample.ReadOnly = false
 	e.Sample.PID = 3
-	f.observe(e, nil, false)
+	f.observe(e, nil)
 	c, err := f.wait(ctx, b.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -227,7 +230,7 @@ func TestOfflineMasterFeed(t *testing.T) {
 	}
 	for _, reason := range []string{"resumed", "muted", "resolved", "replaced", "removed"} {
 		e.Sample.PID++
-		f.observe(e, nil, false)
+		f.observe(e, nil)
 		old := f.next
 		changed := e
 		switch reason {
@@ -243,7 +246,7 @@ func TestOfflineMasterFeed(t *testing.T) {
 		if reason == "removed" {
 			f.forget(e.Sample.PID)
 		} else {
-			f.observe(changed, nil, false)
+			f.observe(changed, nil)
 		}
 		if _, err = f.claim(e.Sample.PID, old); err == nil {
 			t.Fatal(reason)
@@ -258,7 +261,7 @@ func TestFinishedStopSurvivesUnavailableReads(t *testing.T) {
 	observe := func(sample watchSample) bool {
 		now = now.Add(time.Second)
 		wake := w.observe(sample, now)
-		f.observe(*w.entries[1], nil, false)
+		f.observe(*w.entries[1], nil)
 		return wake
 	}
 	observe(s)
@@ -278,4 +281,41 @@ func TestFinishedStopSurvivesUnavailableReads(t *testing.T) {
 	if observe(s) || !w.entries[1].Attention || !w.entries[1].Stopped || w.entries[1].Since != since || stop == nil || f.current[1] != stop || f.next != 1 {
 		t.Fatal("lost or repeated completion")
 	}
+}
+
+func TestDiscoveredAdoptedLaunchCannotBeClaimed(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AGENTS_CLI_TASKS_DIR", dir)
+	t.Setenv("APPDATA", dir)
+	pid := uint32(os.Getpid())
+	key := strconv.Itoa(os.Getpid())
+	record, err := json.Marshal(launchInfo{PID: json.Number(key), Tool: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(dir, "mirror.launch-info.json"), record, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = writeAdopted(map[string]adopted{key: {Name: "mirror"}}); err != nil {
+		t.Fatal(err)
+	}
+	sessions, _, err := discover(discoverOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range sessions {
+		if s.PID != pid {
+			continue
+		}
+		if s.Source != "launch-info+adopted" || s.Tool != "claude" {
+			t.Fatalf("unexpected discovery: %+v", s)
+		}
+		f := newMasterFeed()
+		f.observe(watchEntry{Stopped: true, Attention: true, Sample: watchSample{Session: s}}, nil)
+		if _, err := f.claim(pid, f.next); err == nil || err.Error() != "read-only mirror" {
+			t.Fatalf("claim: %v", err)
+		}
+		return
+	}
+	t.Fatal("fixture session missing")
 }
