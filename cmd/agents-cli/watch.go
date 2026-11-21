@@ -479,7 +479,7 @@ func watchWorker(afterPID uint32, cooldowns watchCooldowns, dir string, desktopR
 				continue
 			}
 			previous := cache[s.PID]
-			if s.Tool != "agy" && s.Tool != "copilot" && hooked && previous.sample.RootStarted == rootStarted.Format(time.RFC3339Nano) && previous.sample.Started == s.Started && previous.sample.HWND != 0 && previous.sample.State != "busy" && previous.sample.State != "error" && previous.sample.State != "unknown" && !dirty[previous.sample.HWND] && time.Since(previous.readAt) < watchScreenCacheLifetime(previous.sample.HWND, foreground) {
+			if s.Tool != "agy" && s.Tool != "copilot" && hooked && previous.sample.RootStarted == rootStarted.Format(time.RFC3339Nano) && previous.sample.Started == s.Started && previous.sample.HWND != 0 && previous.sample.State != "busy" && previous.sample.State != "error" && previous.sample.State != "unknown" && !watchScreenDirty(previous.sample, dirty) && time.Since(previous.readAt) < watchScreenCacheLifetime(previous.sample.HWND, foreground) {
 				s.State, s.Title = previous.sample.State, previous.sample.Title
 				s.DraftPresent = previous.sample.DraftPresent
 				sample := previous.sample
@@ -530,6 +530,7 @@ func watchWorker(afterPID uint32, cooldowns watchCooldowns, dir string, desktopR
 				return err
 			}
 			hwnd, _, _ := procGetConsoleWindow.Call()
+			consoleHWND := hwnd
 			hwnd = watchConsolePresentation(hwnd)
 			if hwnd == 0 {
 				batch.Unavailable = append(batch.Unavailable, s.PID)
@@ -558,7 +559,7 @@ func watchWorker(afterPID uint32, cooldowns watchCooldowns, dir string, desktopR
 			if err := step("read.classify"); err != nil {
 				return err
 			}
-			sample := watchSample{Session: s, HWND: hwnd, Signature: signature, DesktopID: desktopID, Desktop: desktop, Context: watchContext(r.Lines)}
+			sample := watchSample{Session: s, HWND: hwnd, ConsoleHWND: consoleHWND, Signature: signature, DesktopID: desktopID, Desktop: desktop, Context: watchContext(r.Lines)}
 			if os.Getenv("AGENTS_MASTER_SOCKET") != "" {
 				sample.MasterLines = masterLines(r.Lines)
 				if s.Tool == "vibe" {

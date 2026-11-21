@@ -20,6 +20,18 @@ func TestWatchForegroundSubmissionBypassesScreenCache(t *testing.T) {
 	}
 }
 
+func TestWatchDirtyEventsMatchBothWindowIdentities(t *testing.T) {
+	sample := watchSample{HWND: 100, ConsoleHWND: 200}
+	for _, hwnd := range []uintptr{100, 200} {
+		if !watchScreenDirty(sample, map[uintptr]bool{hwnd: true}) {
+			t.Fatalf("event on HWND %d did not invalidate tab", hwnd)
+		}
+	}
+	if watchScreenDirty(sample, map[uintptr]bool{300: true}) {
+		t.Fatal("unrelated tab invalidated cache")
+	}
+}
+
 func TestSubmissionIgnoresQuotedTranscriptOutsideCursor(t *testing.T) {
 	lines := []string{"> run the task", "Thinking about run the task", "output", "› "}
 	if hasUnsubmittedInput("run the task", lines, 3) || hasUnsubmittedInput("run the task", lines, -1) {

@@ -6,6 +6,7 @@ import (
 )
 
 type watchSample struct {
+	ConsoleHWND      uintptr  `json:"console_hwnd,omitempty"`
 	MasterPrompt     string   `json:"master_prompt,omitempty"`
 	MasterLines      []string `json:"master_lines,omitempty"`
 	MasterCompletion string   `json:"master_completion,omitempty"`
