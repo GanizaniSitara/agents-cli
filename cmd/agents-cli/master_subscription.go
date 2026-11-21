@@ -13,6 +13,7 @@ import (
 )
 
 type subscriptionConfig struct {
+	Home       string `json:"codex_home,omitempty"`
 	Thread     string `json:"thread"`
 	Binary     string `json:"binary"`
 	Generation int64  `json:"generation"`
@@ -90,8 +91,14 @@ func masterSubscriptionCommand(args []string) error {
 		if cfg.Thread != "" && (!strings.EqualFold(cfg.Thread, args[2]) || !strings.EqualFold(cfg.Binary, args[1])) {
 			return errors.New("unsubscribe the current master before changing targets")
 		}
-		if cfg.Thread == "" {
-			cfg = subscriptionConfig{args[2], args[1], time.Now().UnixNano()}
+		if cfg.Thread == "" || cfg.Home == "" {
+			if cfg.Thread == "" {
+				cfg = subscriptionConfig{Thread: args[2], Binary: args[1], Generation: time.Now().UnixNano()}
+			}
+			cfg.Home, err = masterHome(cfg.Thread)
+			if err != nil {
+				return err
+			}
 			if err = os.MkdirAll(dir, 0700); err != nil {
 				return err
 			}
@@ -132,7 +139,7 @@ func subscriptionAllows(s watchSample, thread string) bool {
 	return s.Tool != "codex" || s.ThreadID != "" || s.SessionID != ""
 }
 
-func (a *watchApp) runMasterSubscription(interval time.Duration, wake func(string, string, masterEvent) (bool, error)) {
+func (a *watchApp) runMasterSubscription(interval time.Duration, wake func(subscriptionConfig, masterEvent) (bool, error)) {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	cfgPath := filepath.Join(a.dir, "master-subscription.json")
@@ -269,7 +276,7 @@ func (a *watchApp) runMasterSubscription(interval time.Duration, wake func(strin
 			subscriptionAudit(a.dir, ev, "expired")
 			continue
 		}
-		resume, err := wake(cfg.Binary, cfg.Thread, ev)
+		resume, err := wake(cfg, ev)
 		var beforeStart wakeNotStarted
 		if errors.As(err, &beforeStart) {
 			if retryID != ev.ID {

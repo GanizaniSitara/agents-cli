@@ -33,12 +33,12 @@ func TestMasterSelectionAndSubscriptionIdentity(t *testing.T) {
 
 func TestMasterSubscriptionReconnect(t *testing.T) {
 	dir := t.TempDir()
-	cfg := subscriptionConfig{"master", "codex.exe", 1}
+	cfg := subscriptionConfig{Thread: "master", Binary: "codex.exe", Generation: 1}
 	if err := subscriptionWrite(filepath.Join(dir, "master-subscription.json"), cfg); err != nil {
 		t.Fatal(err)
 	}
 	var sent []uint64
-	wake := func(_, _ string, e masterEvent) (bool, error) { sent = append(sent, e.ID); return true, nil }
+	wake := func(_ subscriptionConfig, e masterEvent) (bool, error) { sent = append(sent, e.ID); return true, nil }
 	feed := newMasterFeed()
 	add := func(pid uint32, thread string) {
 		feed.observe(watchEntry{Attention: true, Stopped: true, Sample: watchSample{Session: Session{Tool: "codex", ThreadID: thread, PID: pid}}}, []string{"❯ 1. Yes"})
@@ -359,7 +359,7 @@ func TestWakeRetryBeforeStartOnly(t *testing.T) {
 	go func() {
 		defer close(done)
 		attempts := 0
-		a.runMasterSubscription(interval, func(_, _ string, ev masterEvent) (bool, error) {
+		a.runMasterSubscription(interval, func(_ subscriptionConfig, ev masterEvent) (bool, error) {
 			attempts++
 			times <- time.Now()
 			if attempts <= 3 {
@@ -400,8 +400,54 @@ func TestWakeRetryBeforeStartOnly(t *testing.T) {
 	}
 	var pre wakeNotStarted
 	for _, path := range []string{"relative", filepath.Join(dir, "codex.exe")} {
-		if _, err := queueMasterWake(path, "worker", masterEvent{}); !errors.As(err, &pre) {
+		if _, err := queueMasterWake(subscriptionConfig{Binary: path, Thread: "worker"}, masterEvent{}); !errors.As(err, &pre) {
 			t.Fatalf("preflight error: %v", err)
 		}
+	}
+}
+
+func TestMasterQueueProfileAndCapability(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("USERPROFILE", dir)
+	t.Setenv("CODEX_HOME", filepath.Join(dir, ".codex"))
+	const thread = "01234567-1234-1234-1234-123456789abc"
+	home := filepath.Join(dir, ".codex-second")
+	day := filepath.Join(home, "sessions", "2026", "11", "21")
+	if err := os.MkdirAll(day, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(day, "rollout-day-"+thread+".jsonl"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := masterHome(thread)
+	if err != nil || got != home {
+		t.Fatal(got, err)
+	}
+	cfg := subscriptionConfig{Home: got, Binary: "codex.exe", Thread: thread}
+	cmd := masterQueueCommand(context.Background(), cfg, "queue", "--thread", thread)
+	if cmd.Env[len(cmd.Env)-1] != "CODEX_HOME="+home {
+		t.Fatal("profile missing from child environment")
+	}
+	var cache queueCapabilities
+	bin := filepath.Join(dir, "codex.exe")
+	if err := os.WriteFile(bin, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	probe := func() ([]byte, error) { calls++; return []byte("  -r, --resume  Resume thread\n"), nil }
+	for i := 0; i < 2; i++ {
+		if yes, err := cache.resume(bin, probe); !yes || err != nil {
+			t.Fatal(yes, err)
+		}
+	}
+	if calls != 1 {
+		t.Fatal("repeated probe")
+	}
+	stamp := time.Now().Add(time.Minute)
+	if err := os.Chtimes(bin, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if yes, err := cache.resume(bin, func() ([]byte, error) { return []byte(" see --resume elsewhere"), nil }); yes || err != nil {
+		t.Fatal("stale capability", err)
 	}
 }
