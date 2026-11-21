@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -29,6 +30,8 @@ var (
 )
 
 type watchBatch struct {
+	ReadingRoot    string             `json:"reading_root,omitempty"`
+	Cooldowns      watchCooldowns     `json:"cooldowns,omitempty"`
 	CurrentDesktop string             `json:"current_desktop,omitempty"`
 	Desktops       []watchDesktop     `json:"desktops,omitempty"`
 	Stage          string             `json:"stage,omitempty"`
@@ -83,6 +86,8 @@ type watchApp struct {
 	policyAttempts    watchPolicyAttempts
 	problemCode       string
 	readerStage       string
+	cooldowns         watchCooldowns
+	readingRoot       string
 	desktopRetryAt    time.Time
 	lastReaderError   *watchReaderError
 	lastConsoleError  *watchReaderError
@@ -113,12 +118,15 @@ func watchDirectory(p parsed) (string, error) {
 
 func runWatch(args []string) error {
 	if args[0] == "_watch-worker" {
-		var after, cooldown uint64
+		var after uint64
+		cooldowns := watchCooldowns{}
 		if len(args) >= 2 {
 			after, _ = strconv.ParseUint(args[1], 10, 32)
 		}
-		if len(args) >= 3 {
-			cooldown, _ = strconv.ParseUint(args[2], 10, 32)
+		if len(args) >= 3 && args[2] == "--cooldowns-stdin" {
+			if err := json.NewDecoder(os.Stdin).Decode(&cooldowns); err != nil {
+				return err
+			}
 		}
 		dir, _ := watchDirectory(parsed{})
 		if len(args) >= 4 {
@@ -132,7 +140,7 @@ func runWatch(args []string) error {
 			}
 			desktopRetryAt = time.UnixMilli(millis)
 		}
-		return watchWorker(uint32(after), uint32(cooldown), dir, desktopRetryAt)
+		return watchWorker(uint32(after), cooldowns, dir, desktopRetryAt)
 	}
 	help := len(args) == 1
 	for _, arg := range args[1:] {
@@ -346,7 +354,7 @@ func runWatch(args []string) error {
 // One persistent detached copy attaches sequentially, reusing the established
 // classifier. There is no per-window/per-tick process creation. Its watchdog
 // bounds even a blocked Windows syscall, independently of the parent's heartbeat.
-func watchWorker(afterPID, cooldownPID uint32, dir string, desktopRetryAt time.Time) error {
+func watchWorker(afterPID uint32, cooldowns watchCooldowns, dir string, desktopRetryAt time.Time) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	windows.SetPriorityClass(windows.CurrentProcess(), windows.BELOW_NORMAL_PRIORITY_CLASS)
@@ -372,7 +380,9 @@ func watchWorker(afterPID, cooldownPID uint32, dir string, desktopRetryAt time.T
 	nextDiscovery := time.Time{}
 	encoder := json.NewEncoder(os.Stdout)
 	var eventCount uint64
-	cooldownUntil := time.Now().Add(30 * time.Second)
+	if cooldowns == nil {
+		cooldowns = watchCooldowns{}
+	}
 	for {
 		scanStarted := time.Now()
 		deadline := time.AfterFunc(watchReadDeadline, func() { os.Exit(2) })
@@ -443,7 +453,7 @@ func watchWorker(afterPID, cooldownPID uint32, dir string, desktopRetryAt time.T
 		}
 		for _, s := range watchPreferRead(ordered, focusedPID) {
 			batch.Stage = "read"
-			batch.ReadingPID = s.PID
+			batch.ReadingPID, batch.ReadingRoot = s.PID, ""
 			if err := watchPublishProgress(batch, &published, encoder.Encode, deadline.Reset); err != nil {
 				return err
 			}
@@ -463,7 +473,8 @@ func watchWorker(afterPID, cooldownPID uint32, dir string, desktopRetryAt time.T
 				delete(cache, s.PID) // Force a fresh console sample on the first unparked pass.
 				continue
 			}
-			if watchReadCoolingDown(s.PID, cooldownPID, time.Now(), cooldownUntil) {
+			batch.ReadingRoot = batch.Alive[s.PID]
+			if cooldowns.active(s.PID, batch.ReadingRoot, time.Now()) {
 				batch.Unavailable = append(batch.Unavailable, s.PID)
 				continue
 			}
@@ -487,7 +498,17 @@ func watchWorker(afterPID, cooldownPID uint32, dir string, desktopRetryAt time.T
 			work := agentRuntimeWork(s, runtimeProcesses, commandLine, startTime)
 			r := peekWithBlankRetry(func() *peekResult { return doPeekProgress(s.PID, 0, step) }, time.Sleep)
 			if r.Error != "" {
-				batch.Failures = append(batch.Failures, watchReaderError{Code: "WR108", Stage: "read", PID: s.PID, Detail: r.Error})
+				failure := watchReaderError{Code: "WR108", Stage: "read", PID: s.PID, Detail: r.Error}
+				if r.accessDenied {
+					backoff := cooldowns.deferRead(s.PID, batch.ReadingRoot, true, time.Now())
+					failure.Cooldown = &backoff
+				} else {
+					delete(cooldowns, s.PID)
+				}
+				// Publish immediately so a later watchdog exit cannot lose this failure.
+				if err := encoder.Encode(watchBatch{Partial: true, Stage: batch.Stage, ReadingPID: s.PID, ReadingRoot: batch.ReadingRoot, Failures: []watchReaderError{failure}}); err != nil {
+					return err
+				}
 				if previous.sample.HWND != 0 && previous.sample.Started == s.Started && previous.sample.RootStarted == rootStarted.Format(time.RFC3339Nano) {
 					failed := previous.sample
 					failed = watchUnavailableSample(failed, "console read unavailable; retrying")
@@ -504,6 +525,7 @@ func watchWorker(afterPID, cooldownPID uint32, dir string, desktopRetryAt time.T
 				}
 				continue
 			}
+			delete(cooldowns, s.PID)
 			if err := step("read.window"); err != nil {
 				return err
 			}
@@ -592,9 +614,11 @@ func watchWorker(afterPID, cooldownPID uint32, dir string, desktopRetryAt time.T
 		batch.Partial = batch.Error != ""
 		if !batch.Partial {
 			pruneMissingPIDs(cache, batch.Alive)
+			pruneMissingPIDs(cooldowns, batch.Alive)
 		}
 		batch.ReadingPID = 0
 		batch.Stage = "pause"
+		batch.Cooldowns = cooldowns
 		batch.ScanMillis = time.Since(scanStarted).Milliseconds()
 		if err := encoder.Encode(batch); err != nil {
 			return err
@@ -671,7 +695,11 @@ func (a *watchApp) collect() {
 		a.readerRestarts++
 		if retryAt := watchDesktopRetry(a.lastReaderError); !retryAt.IsZero() {
 			a.desktopRetryAt = retryAt
-		} else if watchConsoleTimeout(a.lastReaderError) != 0 {
+		} else if pid := watchConsoleTimeout(a.lastReaderError); pid != 0 && a.readingRoot != "" {
+			if a.cooldowns == nil {
+				a.cooldowns = watchCooldowns{}
+			}
+			a.cooldowns.deferRead(pid, a.readingRoot, false, time.Now())
 			if entry := a.tracker.entries[a.readingPID]; entry != nil {
 				entry.unavailable("console timed out; cooling down", time.Now())
 			}
@@ -698,8 +726,12 @@ func (a *watchApp) readWorker() (result error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	cooldownPID := watchConsoleTimeout(a.lastReaderError)
-	cmd := exec.CommandContext(ctx, exe, "_watch-worker", strconv.FormatUint(uint64(a.readingPID), 10), strconv.FormatUint(uint64(cooldownPID), 10), a.dir, strconv.FormatInt(a.desktopRetryAt.UnixMilli(), 10))
+	cooldownData, err := json.Marshal(a.cooldowns)
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, exe, "_watch-worker", strconv.FormatUint(uint64(a.readingPID), 10), "--cooldowns-stdin", a.dir, strconv.FormatInt(a.desktopRetryAt.UnixMilli(), 10))
+	cmd.Stdin = bytes.NewReader(cooldownData)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.DETACHED_PROCESS | windows.BELOW_NORMAL_PRIORITY_CLASS, HideWindow: true}
 	if output, err := os.OpenFile(filepath.Join(a.dir, "watcher.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600); err == nil {
 		cmd.Stderr = output
@@ -781,7 +813,10 @@ func (a *watchApp) readWorker() (result error) {
 			for _, failure := range batch.Failures {
 				a.recordReaderError(failure)
 			}
-			a.readingPID = batch.ReadingPID
+			a.readingPID, a.readingRoot = batch.ReadingPID, batch.ReadingRoot
+			if batch.Stage == "pause" {
+				a.cooldowns = batch.Cooldowns
+			}
 			if batch.Partial && len(batch.Samples) == 0 && len(batch.Failures) == 0 && batch.Error == "" {
 				// Progress updates only refresh the watchdog and current stage.
 				// Avoid disk writes and desktop COM queries for every syscall.

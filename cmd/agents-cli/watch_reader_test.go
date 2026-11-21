@@ -42,18 +42,30 @@ func TestWatchFocusedReadPrecedesBackgroundWithoutReorderingRest(t *testing.T) {
 
 func TestWatchReadTimeoutCooldownIsPerConsoleAndBounded(t *testing.T) {
 	now := time.Now()
-	until := now.Add(30 * time.Second)
-	if !watchReadCoolingDown(10, 10, now, until) {
-		t.Fatal("timed-out console not cooled down")
+	c := watchCooldowns{}
+	c.deferRead(10, "a", false, now)
+	c.deferRead(11, "b", false, now.Add(time.Second))
+	raw, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if watchReadCoolingDown(11, 10, now, until) {
-		t.Fatal("healthy console delayed")
+	var restarted watchCooldowns
+	if err = json.Unmarshal(raw, &restarted); err != nil {
+		t.Fatal(err)
 	}
-	if watchReadCoolingDown(10, 10, until, until) {
-		t.Fatal("console never retried")
+	if !restarted.active(10, "a", now) || !restarted.active(11, "b", now) || restarted.active(12, "c", now) {
+		t.Fatal(restarted)
 	}
-	if watchReadCoolingDown(10, 0, now, until) {
-		t.Fatal("ordinary startup cooled down")
+	if restarted.active(10, "a", now.Add(30*time.Second)) || !restarted.active(11, "b", now.Add(30*time.Second)) {
+		t.Fatal("deadlines changed on restart")
+	}
+	for _, delay := range []time.Duration{30, 60, 120, 240, 300, 300} {
+		if got := c.deferRead(12, "c", true, now); got.Until.Sub(now) != delay*time.Second {
+			t.Fatal(got)
+		}
+	}
+	if c.active(12, "replacement", now) {
+		t.Fatal("reused PID inherited backoff")
 	}
 }
 

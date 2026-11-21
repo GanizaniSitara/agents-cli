@@ -7,8 +7,34 @@ const watchReadDeadline = 4 * time.Second
 // Allow a bounded read, the normal two-second pause and scheduling slack.
 const watchHeartbeatTimeout = 9 * time.Second
 
-func watchReadCoolingDown(pid, failed uint32, now, until time.Time) bool {
-	return failed != 0 && pid == failed && now.Before(until)
+type watchReadCooldown struct {
+	Root        string
+	Until       time.Time
+	DeniedDelay time.Duration `json:",omitempty"`
+}
+type watchCooldowns map[uint32]watchReadCooldown
+
+func (c watchCooldowns) active(pid uint32, root string, now time.Time) bool {
+	entry := c[pid]
+	if entry.Root != root {
+		delete(c, pid)
+		return false
+	}
+	return now.Before(entry.Until)
+}
+
+func (c watchCooldowns) deferRead(pid uint32, root string, denied bool, now time.Time) watchReadCooldown {
+	delay := 30 * time.Second
+	entry := watchReadCooldown{Root: root}
+	if denied {
+		if previous := c[pid]; previous.Root == root {
+			delay = max(delay, min(5*time.Minute, previous.DeniedDelay*2))
+		}
+		entry.DeniedDelay = delay
+	}
+	entry.Until = now.Add(delay)
+	c[pid] = entry
+	return entry
 }
 
 func watchScreenCacheLifetime(hwnd, foreground uintptr) time.Duration {
@@ -35,7 +61,7 @@ func watchPreferRead(sessions []Session, pid uint32) []Session {
 // A progressing scan can take longer than one read's hard deadline. Publish
 // each completed row before the next read; partial batches cannot remove rows.
 func watchPublishProgress(batch watchBatch, published *int, encode func(any) error, reset func(time.Duration) bool) error {
-	progress := watchBatch{Partial: true, Stage: batch.Stage, ReadingPID: batch.ReadingPID, Samples: batch.Samples[*published:], Error: batch.Error, ConsoleEvents: batch.ConsoleEvents}
+	progress := watchBatch{Partial: true, Stage: batch.Stage, ReadingPID: batch.ReadingPID, ReadingRoot: batch.ReadingRoot, Samples: batch.Samples[*published:], Error: batch.Error, ConsoleEvents: batch.ConsoleEvents}
 	progress.Desktops, progress.CurrentDesktop = batch.Desktops, batch.CurrentDesktop
 	if err := encode(progress); err != nil {
 		return err
