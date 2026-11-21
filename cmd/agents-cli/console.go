@@ -44,6 +44,18 @@ func helperCommand(ctx context.Context, exe, input string, args ...string) *exec
 }
 
 func runHelperInput(input string, args ...string) ([]byte, error) {
+	if len(args) >= 2 && consoleIdentityOperation(args[0]) {
+		pid, err := strconv.ParseUint(args[1], 10, 32)
+		if err != nil {
+			return nil, err
+		}
+		started := startTime(uint32(pid))
+		if started.IsZero() {
+			return nil, errors.New("cannot identify console target start time")
+		}
+		args = append([]string(nil), args...)
+		args[1] += ":" + started.Format(time.RFC3339Nano)
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -178,7 +190,14 @@ func helperMain(args []string) error {
 	if len(args) < 2 {
 		return errors.New("_attach needs an op and a pid")
 	}
-	pid64, err := strconv.ParseUint(args[1], 10, 32)
+	pidText, expected, _ := strings.Cut(args[1], ":")
+	if consoleIdentityOperation(args[0]) {
+		if _, err := time.Parse(time.RFC3339Nano, expected); err != nil {
+			return errors.New("console helper requires target start time")
+		}
+		helperTargetStart = expected
+	}
+	pid64, err := strconv.ParseUint(pidText, 10, 32)
 	if err != nil {
 		return err
 	}
@@ -266,13 +285,38 @@ func errJSON(err error) map[string]string {
 	return map[string]string{}
 }
 
-func attach(pid uint32) error {
-	pFreeConsole.Call()
-	r, _, e := pAttachConsole.Call(uintptr(pid))
-	if r == 0 {
-		return fmt.Errorf("AttachConsole(%d): %w", pid, e)
+var helperTargetStart string
+
+func consoleIdentityOperation(op string) bool {
+	return op == "peek" || op == "inject" || op == "key" || op == "copilot-paste"
+}
+
+func attachVerified(pid uint32, expected string, started func(uint32) time.Time, connect func() error) error {
+	before := started(pid)
+	if expected == "" {
+		expected = before.Format(time.RFC3339Nano)
+	}
+	if before.IsZero() || before.Format(time.RFC3339Nano) != expected {
+		return errors.New("console target identity changed before attach")
+	}
+	if err := connect(); err != nil {
+		return err
+	}
+	if after := started(pid); after.IsZero() || after.Format(time.RFC3339Nano) != expected {
+		return errors.New("console target identity changed during attach")
 	}
 	return nil
+}
+
+func attach(pid uint32) error {
+	return attachVerified(pid, helperTargetStart, startTime, func() error {
+		pFreeConsole.Call()
+		r, _, e := pAttachConsole.Call(uintptr(pid))
+		if r == 0 {
+			return fmt.Errorf("AttachConsole(%d): %w", pid, e)
+		}
+		return nil
+	})
 }
 
 func openConsole(name string) (windows.Handle, error) {

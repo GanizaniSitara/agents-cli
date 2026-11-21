@@ -99,7 +99,7 @@ func TestMasterSubscriptionReconnect(t *testing.T) {
 }
 
 func TestMasterListenReplacesStaleSocket(t *testing.T) {
-	socket := filepath.Join(t.TempDir(), "m.sock")
+	socket := filepath.Join(privateMasterTestDirectory(t), "m.sock")
 	if err := os.WriteFile(socket, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestMasterTransportCLI(t *testing.T) {
 	if bin == "" {
 		t.Skip("set MASTER_SMOKE_EXE to the isolated CLI binary")
 	}
-	socket := filepath.Join(t.TempDir(), "m.sock")
+	socket := filepath.Join(privateMasterTestDirectory(t), "m.sock")
 	app := &watchApp{master: newMasterFeed(), tracker: newWatchTracker(time.Second)}
 	var sent string
 	fakeSend := func(s watchSample, text string) error { sent = text; return nil }
@@ -451,7 +451,7 @@ func TestMasterQueueProfileAndCapability(t *testing.T) {
 }
 
 func TestMasterWakeWaitDeadline(t *testing.T) {
-	socket := filepath.Join(t.TempDir(), "m.sock")
+	socket := filepath.Join(privateMasterTestDirectory(t), "m.sock")
 	t.Setenv("AGENTS_MASTER_SOCKET", socket)
 	feed := newMasterFeed()
 	listener, err := masterListen(socket, feed, func(masterRequest) error { return nil })
