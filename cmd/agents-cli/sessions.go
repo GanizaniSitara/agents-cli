@@ -13,6 +13,7 @@ import (
 // agent. PID is the console-owning root, the thing the launcher recorded and
 // the thing `stop` kills; AgentPID is the agent process itself.
 type Session struct {
+	ReadOnly          bool   `json:"read_only,omitempty"`
 	PollingMuted      bool   `json:"polling_muted,omitempty"`
 	PID               uint32 `json:"pid"`
 	AgentPID          uint32 `json:"agent_pid,omitempty"`
@@ -174,6 +175,7 @@ func discover(opts discoverOpts) ([]Session, procMap, error) {
 		if a.Name != "" {
 			s.Name = shortSessionName(a.Name)
 		}
+		s.ReadOnly = true
 		s.PollingMuted = a.PollingMuted
 	}
 
@@ -182,6 +184,7 @@ func discover(opts discoverOpts) ([]Session, procMap, error) {
 		if opts.toolFilter != "" && s.Tool != opts.toolFilter {
 			continue
 		}
+		s.ReadOnly = s.ReadOnly || s.Tool == "other"
 		markSelf(s, procs, selfRoot, selfSess)
 		if s.Tool == "codex" && s.NativeUnavailable == "" {
 			switch {

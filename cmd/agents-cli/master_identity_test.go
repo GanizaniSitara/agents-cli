@@ -24,7 +24,7 @@ func TestMasterVibePermissionLifetime(t *testing.T) {
 	f.ready = true
 	e := watchEntry{Attention: true, Stopped: true, Sample: watchSample{Session: Session{PID: 12, Tool: "vibe", State: "prompt"}, Phase: "waiting", MasterPrompt: key}}
 	now := time.Now()
-	observe := func(seconds int) { f.observeAt(e, lines, false, now.Add(time.Duration(seconds)*time.Second)) }
+	observe := func(seconds int) { f.observeAt(e, lines, now.Add(time.Duration(seconds)*time.Second)) }
 	observe(0)
 	observe(1)
 	if f.next != 0 {

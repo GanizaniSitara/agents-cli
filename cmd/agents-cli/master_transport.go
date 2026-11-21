@@ -217,7 +217,7 @@ func (a *watchApp) masterDispatch(q masterRequest, send func(watchSample, string
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	e := a.tracker.entries[q.PID]
-	if e == nil || e.Parked || e.Sample.PollingMuted || !e.Attention || !e.Stopped || e.Dismissed || e.Sample.Source == "adopted" || e.Sample.Tool == "other" {
+	if e == nil || e.Parked || e.Sample.PollingMuted || !e.Attention || !e.Stopped || e.Dismissed || e.Sample.ReadOnly {
 		return errors.New("session unavailable for reply")
 	}
 	s, err := a.master.claim(q.PID, q.ID)
@@ -241,7 +241,7 @@ func (a *watchApp) masterReply(q masterRequest) error {
 	if err != nil {
 		return err
 	}
-	if !live.Alive || live.PollingMuted || live.Source == "adopted" || live.Tool == "other" || live.AgentPID == 0 {
+	if !live.Alive || live.PollingMuted || live.ReadOnly || live.AgentPID == 0 {
 		return errors.New("target unavailable")
 	}
 	screen, err := peek(q.PID, 0)
