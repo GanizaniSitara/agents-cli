@@ -376,12 +376,13 @@ func guessState(tool string, lines []string) string {
 		}
 		tail = kept
 	}
-	if len(tail) > 18 {
-		tail = tail[len(tail)-18:]
-	}
 	signals := tail
-	if tool == "codex" {
-		signals = withoutCodexDraft(tail)
+	composer, present := screenComposer(tool, tail)
+	if present {
+		signals = append(append([]string(nil), tail[:composer.start]...), tail[composer.end:]...)
+	}
+	if len(signals) > 18 {
+		signals = signals[len(signals)-18:]
 	}
 	joined := strings.Join(signals, "\n")
 	if promptRe.MatchString(joined) {
@@ -390,8 +391,8 @@ func guessState(tool string, lines []string) string {
 	if spinnerRe.MatchString(joined) {
 		return "busy"
 	}
-	if state := framedDraftState(tool, tail); state != "" {
-		return state
+	if present {
+		return "idle"
 	}
 	for _, l := range tail {
 		if idleRe.MatchString(strings.TrimSpace(l)) {

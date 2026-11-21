@@ -31,3 +31,17 @@ func TestClaudeLiveNamedDraftWait(t *testing.T) {
 		t.Fatalf("draft during active turn: %s", got)
 	}
 }
+
+func TestIdleComposerWithTypedCharacter(t *testing.T) {
+	for tool, lines := range map[string][]string{
+		"claude":  {"──────── Work ─", "❯ x", "────────"},
+		"codex":   {"› x", "  Custom model · Context 45% left"},
+		"agy":     {"────────", "> x", "────────", "? for shortcuts"},
+		"copilot": {"────────", "❯ x", "────────", "@ files"},
+		"other":   {"› x"},
+	} {
+		if got := guessState(tool, lines); got != "idle" {
+			t.Errorf("%s draft: %s", tool, got)
+		}
+	}
+}

@@ -2,61 +2,85 @@ package main
 
 import "strings"
 
-func framedDraftState(tool string, lines []string) string {
-	if tool == "codex" {
-		return codexComposerState(lines)
-	}
-	if tool != "claude" && tool != "agy" {
-		return ""
-	}
-	normalized := append([]string(nil), lines...)
-	for i, line := range normalized {
-		text := strings.TrimSpace(line)
-		if strings.HasPrefix(text, "───") && strings.HasSuffix(text, "─") {
-			normalized[i] = "────────"
-		}
-	}
-	draft, ok := copilotComposer(normalized)
-	if !ok {
-		return ""
-	}
-	if draft != "" {
-		return "prompt"
-	}
-	return "idle"
+// Rows [start,end) belong to the input field, including its frame when present.
+type composerRegion struct {
+	start, end int
+	draft      string
 }
 
-// The live Codex composer sits immediately above its model/context footer.
-func codexComposerState(lines []string) string {
+func screenComposer(tool string, lines []string) (composerRegion, bool) {
 	tail := trimBlankTail(lines)
-	if len(tail) == 0 {
-		return ""
-	}
-	footer := strings.TrimSpace(tail[len(tail)-1])
-	if !strings.HasPrefix(strings.ToLower(footer), "gpt-") || watchContext([]string{footer}) == "" {
-		return ""
-	}
-	for i := len(tail) - 2; i >= 0; i-- {
-		text := strings.TrimSpace(tail[i])
-		if strings.HasPrefix(text, "›") {
-			return "idle"
+	bottom := -1
+	for i := len(tail) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(tail[i])
+		if !agyBorder(line) && !(strings.HasPrefix(line, "───") && strings.HasSuffix(line, "─")) {
+			continue
 		}
-		if text != "" && !strings.HasPrefix(tail[i], "  ") {
-			return ""
+		if bottom > i+1 {
+			if draft, ok := composerText(tool, tail[i+1:bottom]); ok {
+				return composerRegion{i, bottom + 1, draft}, true
+			}
 		}
+		bottom = i
+	}
+	if tool == "agy" || tool == "copilot" {
+		return composerRegion{}, false
+	}
+	end := len(tail)
+	for i := len(tail) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(tail[i])
+		if draft, ok := composerText(tool, tail[i:end]); ok {
+			if selectedMasterChoice.MatchString(line) {
+				break
+			}
+			return composerRegion{i, end, draft}, true
+		}
+		if watchContext([]string{line}) != "" || strings.Contains(line, "for shortcuts") {
+			end = i
+			continue
+		}
+		if line != "" && !strings.HasPrefix(tail[i], "  ") {
+			break
+		}
+	}
+	return composerRegion{}, false
+}
+
+func composerText(tool string, rows []string) (string, bool) {
+	first := strings.TrimSpace(rows[0])
+	markers := ">›❯"
+	if tool == "codex" {
+		markers = "›"
+	}
+	if tool == "claude" {
+		markers += "!#"
+	}
+	for _, marker := range markers {
+		if strings.HasPrefix(first, string(marker)) {
+			text := strings.TrimSpace(strings.TrimPrefix(first, string(marker)))
+			if idleRe.MatchString(first) {
+				text = ""
+			}
+			parts := []string{text}
+			for _, row := range rows[1:] {
+				parts = append(parts, strings.TrimSpace(row))
+			}
+			return strings.TrimSpace(strings.Join(parts, "\n")), true
+		}
+	}
+	return "", false
+}
+
+func codexComposerState(lines []string) string {
+	if _, ok := screenComposer("codex", lines); ok {
+		return "idle"
 	}
 	return ""
 }
 
-// User draft text is not evidence of an approval prompt or running turn.
 func withoutCodexDraft(lines []string) []string {
-	if codexComposerState(lines) == "" {
-		return lines
-	}
-	for i := len(lines) - 2; i >= 0; i-- {
-		if strings.HasPrefix(strings.TrimSpace(lines[i]), "›") {
-			return lines[:i]
-		}
+	if c, ok := screenComposer("codex", lines); ok {
+		return lines[:c.start]
 	}
 	return lines
 }

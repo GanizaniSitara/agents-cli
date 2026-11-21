@@ -24,7 +24,8 @@ func watchRenameComposerEmpty(tool string, lines []string) bool {
 		return false
 	}
 	if tool == "claude" {
-		return framedDraftState(tool, lines) == "idle"
+		composer, ok := screenComposer(tool, lines)
+		return ok && composer.draft == ""
 	}
 	if tool == "agy" || tool == "copilot" {
 		draft, ok := copilotComposer(lines)
