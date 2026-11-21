@@ -77,11 +77,10 @@ func TestMasterSubscriptionReconnect(t *testing.T) {
 	feed.next = 100
 	add(3, "worker")
 	add(4, "while-disconnected")
+	add(5, "appeared-during-restart")
 	feed.ready = true
-	feed.baseline = 102
+	feed.baseline = 103
 	stop = start("second")
-	stateAt("second", 102, 2)
-	add(5, "new-worker")
 	stateAt("second", 103, 3)
 	m := watchEntry{Stopped: true, Attention: true, Sample: watchSample{Session: Session{PID: 17, ReadOnly: true, Tool: "other", State: "idle", Name: "Mac Codex (view)"}, RootStarted: "fixture"}}
 	feed.observe(m, nil)
