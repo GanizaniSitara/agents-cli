@@ -58,6 +58,7 @@ func watchReadOrder(sessions []Session, afterPID uint32) []Session {
 }
 
 func watchUnavailableSample(s watchSample, reason string) watchSample {
+	s.DraftPresent = false
 	s.State, s.Phase, s.Reason = "unknown", "unknown", reason
 	s.Working, s.PendingQuestions, s.WorkProcesses = false, 0, 0
 	s.Agents = watchAgents{Source: "status unavailable"}

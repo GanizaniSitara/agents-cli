@@ -40,8 +40,10 @@ func TestIdleComposerWithTypedCharacter(t *testing.T) {
 		"copilot": {"────────", "❯ x", "────────", "@ files"},
 		"other":   {"› x"},
 	} {
-		if got := guessState(tool, lines); got != "idle" {
-			t.Errorf("%s draft: %s", tool, got)
+		s := Session{Tool: tool}
+		s.classifyScreen(lines)
+		if s.State != "idle" || !s.DraftPresent {
+			t.Errorf("%s: state=%s draft=%v", tool, s.State, s.DraftPresent)
 		}
 	}
 }
@@ -63,5 +65,20 @@ func TestSendDraftGuard(t *testing.T) {
 	}
 	if err := guardComposerDraft("codex", []string{"› Ask Codex to do anything"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestComposerBoundaryAtLiveFooter(t *testing.T) {
+	s := Session{Tool: "codex"}
+	s.classifyScreen([]string{"› x", "  Working (3s · esc to interrupt)"})
+	if !s.DraftPresent || s.State != "busy" {
+		t.Fatalf("draft hid live footer: %+v", s)
+	}
+	for _, line := range []string{"$ x", "% x", `C:\project>x`} {
+		s.Tool = "other"
+		s.classifyScreen([]string{line})
+		if !s.DraftPresent || s.State != "idle" {
+			t.Errorf("%q: %+v", line, s)
+		}
 	}
 }
