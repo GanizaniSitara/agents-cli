@@ -15,6 +15,10 @@ var (
 // AGY keeps an idle composer while background commands run. Only the live
 // task strip below that composer is liveness; transcript prose is not.
 func agyState(lines []string) string {
+	return agyComposerState(lines, true)
+}
+
+func agyComposerState(lines []string, includeBackground bool) string {
 	tail := trimBlankTail(lines)
 	if copilotMenu(tail) || agyCommandApproval(tail) {
 		return "prompt"
@@ -42,7 +46,7 @@ func agyState(lines []string) string {
 		}
 		for _, line := range tail[bottom+1:] {
 			// A scheduled wakeup stays in the task strip while the composer is idle.
-			if task := agyRunningTask.FindStringSubmatch(line); task != nil && !agyTimerLabel.MatchString(task[1]) {
+			if task := agyRunningTask.FindStringSubmatch(line); includeBackground && task != nil && !agyTimerLabel.MatchString(task[1]) {
 				return "busy"
 			}
 		}
