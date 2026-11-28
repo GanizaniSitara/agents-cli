@@ -30,8 +30,15 @@ func watchHarnessRenameSupported(tool string) bool {
 	return false
 }
 
+func watchRenameState(tool string, lines []string) string {
+	if tool == "agy" {
+		return agyComposerState(lines, false)
+	}
+	return guessState(tool, lines)
+}
+
 func watchRenameComposerEmpty(tool string, lines []string) bool {
-	if guessState(tool, lines) != "idle" {
+	if watchRenameState(tool, lines) != "idle" {
 		return false
 	}
 	if tool == "claude" {
@@ -138,7 +145,7 @@ func watchRenameHarness(tool, name string, validate func() error, read func() (*
 		return "", err
 	}
 	if !(tool == "claude" && claudeRenameReady(before)) && !watchRenameComposerEmpty(tool, before.Lines) {
-		if guessState(tool, before.Lines) == "busy" {
+		if watchRenameState(tool, before.Lines) == "busy" {
 			return "", errors.New(watchRenameBusy)
 		}
 		return "", errors.New(watchRenameDraft)
@@ -279,7 +286,7 @@ func watchApplyReviewedName(review watchNameReview) error {
 	if err := requirePolling(live); err != nil {
 		return err
 	}
-	if agentRuntimeWork(*live, procs, commandLine, startTime) > 0 {
+	if s.Tool != "agy" && agentRuntimeWork(*live, procs, commandLine, startTime) > 0 {
 		return errors.New(watchRenameBusy)
 	}
 	read := func() (*peekResult, error) { return peek(s.PID, 0) }
@@ -290,7 +297,7 @@ func watchApplyReviewedName(review watchNameReview) error {
 	if before.Title != s.Title {
 		return errors.New("Title changed. Reopen Rename.")
 	}
-	state := guessState(s.Tool, before.Lines)
+	state := watchRenameState(s.Tool, before.Lines)
 	if state == "busy" {
 		return errors.New(watchRenameBusy)
 	}
@@ -436,6 +443,9 @@ func watchRenameStillBusy(r watchNameReview) bool {
 	}
 	for _, e := range receipt.Sessions {
 		if watchSameClickSession(e.Sample, r.Sample) {
+			if e.Sample.Tool == "agy" {
+				return false // Recheck the live composer even while background tasks run.
+			}
 			return e.Sample.State == "busy" || e.Sample.WorkProcesses > 0
 		}
 	}

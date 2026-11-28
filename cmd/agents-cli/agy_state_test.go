@@ -36,6 +36,10 @@ func TestAGYLiveStateRegions(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			state := guessState("agy", tc.lines)
+			wantRename := tc.want == "idle" || tc.name == "background command with idle composer"
+			if got := watchRenameComposerEmpty("agy", tc.lines); got != wantRename {
+				t.Fatalf("rename ready=%v, want %v", got, wantRename)
+			}
 			if state != tc.want {
 				t.Fatalf("state=%s, want %s", state, tc.want)
 			}
