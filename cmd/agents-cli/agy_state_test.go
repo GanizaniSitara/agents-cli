@@ -15,6 +15,9 @@ func TestAGYLiveStateRegions(t *testing.T) {
 		name, want string
 		lines      []string
 	}{
+		{"quota at composer", "error", frame("⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h49m14s.\nError ID: test-416")},
+		{"wrapped quota with running task", "error", frame("⚠ Individual quota reached. Please upgrade your subscription to increase\nyour limits. Resets in 2h46m5s.\nError ID: test-2386", "  ● [15:09:16] python.exe job.py running")},
+		{"quota cleared by later output", "idle", frame("⚠ Individual quota reached.\nError ID: test-416\nCommand completed.")},
 		{"background command with idle composer", "busy", frame("The command is running in the background.", "  ● [21:05:35] python.exe example_job.py --input example running")},
 		{"foreground footer", "busy", append(frame("Do you want the old option?"), "esc to cancel    Gemini 3.8 Flash · medium")},
 		{"foreground spinner without footer", "busy", []string{"", "⣯  Running command..", "", ""}},
@@ -44,6 +47,9 @@ func TestAGYLiveStateRegions(t *testing.T) {
 				t.Fatalf("state=%s, want %s", state, tc.want)
 			}
 			phase, _ := watchPhase("agy", tc.lines, state)
+			if tc.want == "error" && (phase != "error" || agyRuntimeState(state, 4) != "error") {
+				t.Fatalf("quota error lost: state=%s phase=%s", state, phase)
+			}
 			if tc.want == "busy" && phase != "working" || tc.want == "prompt" && phase != "waiting" {
 				t.Fatalf("panel phase=%s for state=%s", phase, state)
 			}
