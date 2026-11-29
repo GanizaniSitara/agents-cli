@@ -10,6 +10,7 @@ var (
 	agyTimerLabel    = regexp.MustCompile(`^(?:\d+[dhms]\s*)+\s+timer$`)
 	agyLiveSpinner   = regexp.MustCompile(`(?i)^\s*[\x{2800}-\x{28FF}]\s+(?:running command|reading file|thinking|generating|working)\b`)
 	agyCommandChoice = regexp.MustCompile(`^> [1-4]\. `)
+	agyQuotaWarning  = regexp.MustCompile(`^⚠ Individual quota reached\.(?: Please upgrade your subscription to increase your limits\.)?(?: Resets in [0-9dhms ]+\.)?$`)
 )
 
 // AGY keeps an idle composer while background commands run. Only the live
@@ -36,6 +37,9 @@ func agyComposerState(lines []string, includeBackground bool) string {
 		}
 		if bottom == len(tail) {
 			continue
+		}
+		if agyQuotaBanner(tail[:i]) {
+			return "error"
 		}
 		// A foreground progress line belongs immediately above the composer.
 		if agyLiveSpinner.MatchString(watchLastOutput(tail[:i])) {
@@ -66,6 +70,25 @@ func agyComposerState(lines []string, includeBackground bool) string {
 		}
 	}
 	return "unknown"
+}
+
+// Inspect only the final output block above the live composer. The banner
+// can wrap, and AGY normally prints an Error ID on the following line.
+func agyQuotaBanner(output []string) bool {
+	block := trimBlankTail(output)
+	if len(block) > 0 && strings.HasPrefix(strings.TrimSpace(block[len(block)-1]), "Error ID:") {
+		block = trimBlankTail(block[:len(block)-1])
+	}
+	for i := len(block) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(block[i])
+		if strings.HasPrefix(line, "⚠ Individual quota reached.") {
+			return agyQuotaWarning.MatchString(strings.Join(strings.Fields(strings.Join(block[i:], " ")), " "))
+		}
+		if line == "" || agyBorder(line) || strings.HasPrefix(line, ">") {
+			break
+		}
+	}
+	return false
 }
 
 // Command approval uses a navigation/amend footer rather than Enter/Confirm.
