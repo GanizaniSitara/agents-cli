@@ -55,6 +55,7 @@ func (a *watchApp) refreshShelfPending() {
 			pending[watchNameKey(e.Source)] = true
 		}
 	}
+	a.shelfCount.Store(int64(len(watchShelfVisible(entries, ""))))
 	a.shelfPending.Store(&pending)
 	if owner := watchShelfOwner(); owner != 0 {
 		watchUser.NewProc("InvalidateRect").Call(owner, 0, 1)
