@@ -168,7 +168,7 @@ A busy session offers **Shelve when idle**; the row says **shelving pending**.
 Cancel that request from the right-click menu or **Shelf** in the panel header.
 Shelf survives watcher and Windows restarts. Search by name, agent or project,
 then **Resume** to reopen the same conversation, account and working folder on
-Desktop 2 without switching desktops or taking focus. Repeated Resume refuses
+the current desktop without taking focus. Repeated Resume refuses
 duplicates. No process is forcibly killed; failed verification or closing leaves
 the window open and reports the problem. Shelving currently supports Claude and
 Codex; other providers stay open. Continuing with a different agent is deferred.

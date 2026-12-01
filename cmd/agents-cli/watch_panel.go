@@ -693,7 +693,7 @@ func watchPanel(a *watchApp) error {
 					watchUser.NewProc("ShowWindow").Call(window, 0)
 					return 0
 				}
-				if x >= 190 && x < 245 {
+				if x >= 168 && x < 245 {
 					select {
 					case shelfRequests <- struct{ action, input string }{"ui", ""}:
 					default:
@@ -938,8 +938,9 @@ func watchPanel(a *watchApp) error {
 			if desktopProblem != "" {
 				header = desktopProblem
 			}
-			watchText(dc, header, 12, 8, 188, 30)
-			watchText(dc, "Shelf", 194, 8, 242, 30)
+			watchText(dc, header, 12, 8, 166, 30)
+			watchText(dc, "Shelf", 170, 8, 211, 30)
+			watchShelfBadge(dc, a.shelfCount.Load())
 			watchGDI.NewProc("SetTextColor").Call(dc, 0xf2f0ed)
 			settingsLabel := "Settings"
 			if frame.Menu {
@@ -1237,6 +1238,25 @@ func watchText(dc uintptr, text string, left, top, right, bottom int32) {
 	r := watchRect{left, top, right, bottom}
 	u := windows.StringToUTF16(text)
 	watchUser.NewProc("DrawTextW").Call(dc, uintptr(unsafe.Pointer(&u[0])), uintptr(len(u)-1), uintptr(unsafe.Pointer(&r)), 0x20|0x8000|0x100) // single line, ellipsis, no & mnemonics
+}
+
+func watchShelfBadge(dc uintptr, count int64) {
+	label := windows.StringToUTF16(fmt.Sprint(count))
+	const diameter = 20
+	width := diameter + 6*(len(label)-2)
+	rect := watchRect{198, 5, 198 + int32(width), 5 + diameter}
+	// Half-coverage white over red gives the one-pixel ring hairline weight.
+	for inset, colour := range []uintptr{0x3333bc, 0x9999de, 0x3333bc} {
+		i := uintptr(inset)
+		brush, _, _ := watchGDI.NewProc("CreateSolidBrush").Call(colour)
+		region, _, _ := watchGDI.NewProc("CreateRoundRectRgn").Call(uintptr(rect.Left)+i, uintptr(rect.Top)+i, uintptr(rect.Right)-i+1, uintptr(rect.Bottom)-i+1, diameter-2*i, diameter-2*i)
+		watchGDI.NewProc("FillRgn").Call(dc, region, brush)
+		watchGDI.NewProc("DeleteObject").Call(region)
+		watchGDI.NewProc("DeleteObject").Call(brush)
+	}
+	old, _, _ := watchGDI.NewProc("SetTextColor").Call(dc, 0xffffff)
+	watchUser.NewProc("DrawTextW").Call(dc, uintptr(unsafe.Pointer(&label[0])), uintptr(len(label)-1), uintptr(unsafe.Pointer(&rect)), 0x25) // centered horizontally and vertically, single line
+	watchGDI.NewProc("SetTextColor").Call(dc, old)
 }
 
 func watchFill(dc uintptr, rect watchRect, colour uintptr) {

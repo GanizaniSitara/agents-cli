@@ -140,7 +140,9 @@ func watchShelfDialog(dir string, show bool) error {
 	var rows []shelfEntry
 	var lastShelfTime time.Time
 	var lastShelfSize int64
+	var resume, cancelPending, closeButton uintptr
 	busy := false
+	resuming := false
 	result := make(chan error, 1)
 	setText := func(h uintptr, text string) {
 		watchUser.NewProc("SetWindowTextW").Call(h, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(text))))
@@ -230,7 +232,16 @@ func watchShelfDialog(dir string, show bool) error {
 				}
 				entry := rows[index]
 				busy = true
-				setText(status, "Working…")
+				resuming = id == 1
+				for _, control := range []uintptr{edit, list, resume, cancelPending, closeButton} {
+					watchUser.NewProc("EnableWindow").Call(control, 0)
+				}
+				if resuming {
+					setText(resume, "Resuming…")
+					setText(status, "Resuming "+entry.Name+"…")
+				} else {
+					setText(status, "Cancelling pending request…")
+				}
 				go func() {
 					var err error
 					if id == 3 {
@@ -246,6 +257,14 @@ func watchShelfDialog(dir string, show bool) error {
 		case 0x8001:
 			busy = false
 			err := <-result
+			if err == nil && resuming {
+				watchUser.NewProc("DestroyWindow").Call(hwnd)
+				return 0
+			}
+			for _, control := range []uintptr{edit, list, resume, cancelPending, closeButton} {
+				watchUser.NewProc("EnableWindow").Call(control, 1)
+			}
+			setText(resume, "Resume")
 			if err != nil {
 				setText(status, err.Error())
 			} else {
@@ -280,9 +299,9 @@ func watchShelfDialog(dir string, show bool) error {
 	edit = create("EDIT", "", 0x00810080, 12, 32, 480, 26, 10)
 	list = create("LISTBOX", "", 0x00a10001, 12, 66, 480, 164, 11)
 	status = create("STATIC", "Select a saved session to resume. Pending shelving can be cancelled.", 0, 12, 234, 480, 40, 0)
-	create("BUTTON", "Resume", 0x10001, 172, 278, 100, 28, 1)
-	create("BUTTON", "Cancel pending", 0x10000, 282, 278, 110, 28, 3)
-	create("BUTTON", "Close", 0x10000, 402, 278, 90, 28, 2)
+	resume = create("BUTTON", "Resume", 0x10001, 172, 278, 100, 28, 1)
+	cancelPending = create("BUTTON", "Cancel pending", 0x10000, 282, 278, 110, 28, 3)
+	closeButton = create("BUTTON", "Close", 0x10000, 402, 278, 90, 28, 2)
 	refresh()
 	watchUser.NewProc("SetTimer").Call(window, 1, 2000, 0)
 	if show {

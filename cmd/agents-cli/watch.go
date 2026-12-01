@@ -69,6 +69,7 @@ type watchApp struct {
 	output            *watchOutput
 	started           string
 	desktop           atomic.Pointer[watchDesktopState]
+	shelfCount        atomic.Int64
 	shelfPending      atomic.Pointer[map[string]bool]
 	ui                watchUIProbe
 	selectionID       uint64 // panel thread only
