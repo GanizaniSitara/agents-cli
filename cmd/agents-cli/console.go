@@ -210,7 +210,7 @@ func helperMain(args []string) error {
 				result = errJSON(watchApplyReviewedName(review))
 			}
 		}
-	case "terminal-select", "terminal-title":
+	case "terminal-select", "terminal-title", "terminal-focus":
 		var sample watchSample
 		if err := json.NewDecoder(io.LimitReader(os.Stdin, 16384)).Decode(&sample); err != nil || sample.PID != pid {
 			return errors.New("invalid terminal selection identity")
@@ -218,7 +218,7 @@ func helperMain(args []string) error {
 		if args[0] == "terminal-title" {
 			result = map[string]string{"Problem": watchDoTerminalTab(sample, true)}
 		} else {
-			result = map[string]string{"Problem": watchDoSelectTerminal(sample)}
+			result = map[string]string{"Problem": watchTerminalAction(sample, args[0])}
 		}
 	case "peek":
 		above := 0

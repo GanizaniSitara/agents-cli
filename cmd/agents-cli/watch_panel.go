@@ -308,7 +308,15 @@ func watchPanel(a *watchApp) error {
 					a.logClick(request.Press, request.ReleaseY, watchReadTarget(request.Press.Row.Sample), result.Problem, false, false)
 					return 0
 				}
-				a.activateWatchRowSelected(request.Press, request.ReleaseY, true)
+				if a.activateWatchRowSelected(request.Press, request.ReleaseY, true) == "activation-requested" && request.Press.Trigger == "first-row-shortcut" {
+					go func() {
+						s := request.Press.Row.Sample
+						problem := watchTerminalHelper(terminalContext, s, "terminal-focus")
+						if problem != "" {
+							_ = watchAppendClick(a.dir, watchClickRecord{Time: time.Now(), PID: s.PID, HWND: s.HWND, Trigger: request.Press.Trigger, Outcome: problem})
+						}
+					}()
+				}
 			default:
 			}
 			return 0
@@ -1185,7 +1193,7 @@ func watchPanel(a *watchApp) error {
 			case <-terminalContext.Done():
 				return
 			case request := <-terminalRequests:
-				result := watchTerminalResult{Request: request, Problem: watchSelectTerminal(terminalContext, request.Press.Row.Sample)}
+				result := watchTerminalResult{Request: request, Problem: watchTerminalHelper(terminalContext, request.Press.Row.Sample, "terminal-select")}
 				select {
 				case terminalResults <- result:
 					watchUser.NewProc("PostMessageW").Call(window, 0x8002, 0, 0)
