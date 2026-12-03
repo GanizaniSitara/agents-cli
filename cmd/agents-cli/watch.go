@@ -249,7 +249,7 @@ func runWatch(args []string) error {
 		var prior watchReceipt
 		if json.Unmarshal(data, &prior) == nil {
 			for _, saved := range prior.Sessions {
-				if (saved.Pinned || saved.Parked && saved.ParkOrigin != "") && watchTargetProblem(saved.Sample, watchReadTarget(saved.Sample)) == "" {
+				if (saved.Pinned || saved.Parked) && watchTargetProblem(saved.Sample, watchReadTarget(saved.Sample)) == "" {
 					entry := saved
 					app.tracker.entries[entry.Sample.PID] = &entry
 				}
