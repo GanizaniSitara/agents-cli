@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"strings"
 	"time"
 	"unicode"
@@ -55,7 +56,11 @@ func watchReadNames(dir string) map[string]watchNameRecord {
 	return m
 }
 
+var watchSaveNameMu sync.Mutex
+
 func watchSaveName(dir string, s watchSample, r watchNameRecord) error {
+	watchSaveNameMu.Lock()
+	defer watchSaveNameMu.Unlock()
 	m := watchReadNames(dir)
 	m[watchNameKey(s)] = r
 	b, err := json.MarshalIndent(m, "", "  ")
@@ -251,13 +256,47 @@ func watchReviewName(ctx context.Context, dir string, s watchSample) {
 		return
 	}
 	if result.Action == "accept" && result.Error == "" {
-		err = watchSaveName(dir, s, watchNameRecord{Name: result.Name})
+		go watchFinishRename(ctx, exe, result)
 	}
 	if result.Action == "dismiss" {
 		err = watchSaveName(dir, s, watchNameRecord{Dismissed: true})
 	}
 	if err != nil {
 		watchRuntimeEvent(dir, "name-save-failed", "", 0)
+	}
+}
+
+func watchFinishRename(ctx context.Context, exe string, r watchNameReview) {
+	input, _ := json.Marshal(r)
+	for ctx.Err() == nil {
+		attempt, cancel := context.WithTimeout(ctx, 25*time.Second)
+		cmd := helperCommand(attempt, exe, string(input), "name-apply", strconv.FormatUint(uint64(r.Sample.PID), 10))
+		cmd.WaitDelay = 100 * time.Millisecond
+		out, err := cmd.Output()
+		cancel()
+		if err == nil {
+			err = helperErr(out)
+		}
+		if err == nil {
+			if err = watchSaveName(r.Dir, r.Sample, watchNameRecord{Name: r.Name}); err != nil {
+				watchRuntimeEvent(r.Dir, "name-save-failed", err.Error(), 0)
+			}
+			return
+		}
+		if err.Error() != watchRenameBusy && err.Error() != watchRenameDraft {
+			watchRuntimeEvent(r.Dir, "name-apply-failed", err.Error(), 0)
+			return
+		}
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(3 * time.Second):
+			}
+			if !watchRenameStillBusy(r) {
+				break
+			}
+		}
 	}
 }
 

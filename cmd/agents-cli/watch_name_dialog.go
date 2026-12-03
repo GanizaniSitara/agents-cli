@@ -1,13 +1,8 @@
 package main
 
 import (
-	"context"
-	"encoding/json"
-	"os"
 	"runtime"
-	"strconv"
 	"syscall"
-	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -44,8 +39,6 @@ func watchNameDialog(review watchNameReview, show bool) watchNameReview {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	var edit, status, window uintptr
-	applying := false
-	queued := false
 	instance, _, _ := k32.NewProc("GetModuleHandleW").Call(0)
 	setText := func(h uintptr, text string) {
 		watchUser.NewProc("SetWindowTextW").Call(h, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(text))))
@@ -54,26 +47,9 @@ func watchNameDialog(review watchNameReview, show bool) watchNameReview {
 		switch msg {
 		case 0x400: // DM_GETDEFID: IsDialogMessage routes Enter to Rename.
 			return 0x534b0001 // DC_HASDEFID | button 1
-		case 0x10:
-			if applying {
-				return 0
-			}
-		case 0x113: // WM_TIMER: recheck only when the watcher sees this worker stop.
-			if wp == 7 && queued {
-				if watchRenameStillBusy(review) {
-					return 0
-				}
-				watchUser.NewProc("KillTimer").Call(hwnd, 7)
-				queued = false
-				watchUser.NewProc("PostMessageW").Call(hwnd, 0x111, 1, 0)
-			}
-			return 0
 		case 0x111: // WM_COMMAND
 			switch wp & 0xffff {
 			case 1:
-				if applying || queued {
-					return 0
-				}
 				var text [256]uint16
 				watchUser.NewProc("GetWindowTextW").Call(edit, uintptr(unsafe.Pointer(&text[0])), uintptr(len(text)))
 				review.Name = windows.UTF16ToString(text[:])
@@ -83,59 +59,13 @@ func watchNameDialog(review watchNameReview, show bool) watchNameReview {
 					setText(status, "Use a short name (1–80 characters), without paths or control characters.")
 					return 0
 				}
-				setText(status, "Applying rename…")
-				applying = true
-				go func(r watchNameReview) {
-					r.Action = "accept" // Only the explicit Rename button authorizes application.
-					exe, _ := os.Executable()
-					ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-					defer cancel()
-					input, _ := json.Marshal(r)
-					cmd := helperCommand(ctx, exe, string(input), "name-apply", strconv.FormatUint(uint64(r.Sample.PID), 10))
-					cmd.WaitDelay = 100 * time.Millisecond
-					out, err := cmd.Output()
-					problem := ""
-					if err != nil {
-						problem = "Rename timed out or failed. Check the session before retrying."
-					} else if err = helperErr(out); err != nil {
-						problem = err.Error()
-					}
-					// The dialog waits for this result before allowing another apply.
-					nameDialogResults <- problem
-					watchUser.NewProc("PostMessageW").Call(hwnd, 0x8001, 0, 0)
-				}(review)
-				watchUser.NewProc("EnableWindow").Call(edit, 0)
-				watchUser.NewProc("EnableWindow").Call(watchDialogItem(hwnd, 1), 0)
-				return 0
-			case 2:
-				if applying {
-					return 0
-				}
-				watchUser.NewProc("DestroyWindow").Call(hwnd)
-				return 0
-			}
-		case 0x8001:
-			applying = false
-			problem := <-nameDialogResults
-			if problem == "" {
 				review.Action = "accept"
 				watchUser.NewProc("DestroyWindow").Call(hwnd)
-			} else if problem == watchRenameBusy || problem == watchRenameDraft {
-				if problem == watchRenameDraft {
-					setText(status, "Queued until the prompt is sent or cleared. Cancel to withdraw.")
-				} else {
-					setText(status, "Queued until idle. Cancel to withdraw.")
-				}
-				queued = true
-				watchUser.NewProc("EnableWindow").Call(watchDialogItem(hwnd, 5), 0)
-				watchUser.NewProc("SetTimer").Call(hwnd, 7, 3000, 0)
-			} else {
-				watchUser.NewProc("EnableWindow").Call(watchDialogItem(hwnd, 5), 1)
-				setText(status, problem)
-				watchUser.NewProc("EnableWindow").Call(edit, 1)
-				watchUser.NewProc("EnableWindow").Call(watchDialogItem(hwnd, 1), 1)
+				return 0
+			case 2:
+				watchUser.NewProc("DestroyWindow").Call(hwnd)
+				return 0
 			}
-			return 0
 		case 2:
 			watchUser.NewProc("PostQuitMessage").Call(0)
 			return 0
@@ -201,7 +131,6 @@ func watchNameDialog(review watchNameReview, show bool) watchNameReview {
 	return review
 }
 
-var nameDialogResults = make(chan string, 1)
 
 func watchSelectNameEdit(edit uintptr, focus bool) {
 	watchUser.NewProc("SendMessageW").Call(edit, 0xb1, 0, ^uintptr(0)) // EM_SETSEL: select all
