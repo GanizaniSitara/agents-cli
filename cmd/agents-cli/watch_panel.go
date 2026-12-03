@@ -1110,7 +1110,7 @@ func watchPanel(a *watchApp) error {
 					}
 					metadataTop := top + int32(panelRowHeight(settings.CompactMode)) - 16
 					watchText(dc, meta+" | "+watchRowActivity(row.Sample), 12, metadataTop, 270, metadataTop+17)
-					watchText(dc, row.Sample.Tool, 276, metadataTop, 328, metadataTop+17)
+					watchText(dc, row.Sample.displayTool(), 276, metadataTop, 328, metadataTop+17)
 					if !frame.Compact && shortcutProblem == "" && watchShortcutModifiers(settings.Shortcuts) != 0 {
 						watchText(dc, watchShortcutDigit(i), 337, top+2, 358, top+20)
 					}

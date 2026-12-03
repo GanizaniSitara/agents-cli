@@ -215,25 +215,14 @@ var needsCmd = map[string]bool{
 	"node.exe": true, "claude.exe": true, "codex.exe": true, "cmd.exe": true,
 }
 
-// codexHome names the Codex profile a session runs under. Two installs live on
-// this box (the npm codex and "Codex2" with CODEX_HOME=.codex-second); the tool
-// name alone cannot tell them apart. Returns the CODEX_HOME directory and a
-// short variant label ("codex" or "codex2").
-func codexHome(p *proc) (home, variant string) {
-	home = envVar(p.PID, "CODEX_HOME")
+func codexHome(p *proc) string {
+	home := envVar(p.PID, "CODEX_HOME")
 	if home == "" {
 		if profile := envVar(p.PID, "USERPROFILE"); profile != "" {
 			home = filepath.Join(profile, ".codex")
 		}
 	}
-	lower := strings.ToLower(home)
-	switch {
-	case strings.Contains(lower, ".codex-second"), strings.Contains(p.Cmd, `\codex2\`):
-		return home, "codex2"
-	case home == "":
-		return "", "codex"
-	}
-	return home, "codex"
+	return home
 }
 
 func hasCommandFlag(cmd, flag string) bool {

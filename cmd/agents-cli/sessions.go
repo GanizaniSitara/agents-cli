@@ -45,6 +45,7 @@ type discoverOpts struct {
 }
 
 func discover(opts discoverOpts) ([]Session, procMap, error) {
+	aliases := readCodexAliases()
 	procs, err := snapshot()
 	if err != nil {
 		return nil, nil, err
@@ -103,7 +104,8 @@ func discover(opts discoverOpts) ([]Session, procMap, error) {
 			}
 			if agent != nil {
 				c.s.AgentPID = agent.PID
-				c.s.Home, c.s.Variant = codexHome(agent)
+				c.s.Home = codexHome(agent)
+				c.s.Variant = firstNonEmpty(aliases[profileKey(c.s.Home)], "codex")
 				if hasCommandFlag(agent.Cmd, "--no-daemon") {
 					c.s.NativeUnavailable = "session uses --no-daemon; use --via inject"
 				}
