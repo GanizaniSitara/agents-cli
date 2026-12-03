@@ -17,7 +17,7 @@ import (
 // UI Automation can block in another application's provider. Isolate it from
 // both the panel thread and the sequential status reader, on explicit selection
 // only. The helper never types keys, changes titles or launches a Terminal.
-func watchSelectTerminal(parent context.Context, s watchSample) string {
+func watchTerminalHelper(parent context.Context, s watchSample, action string) string {
 	exe, err := os.Executable()
 	if err != nil {
 		return "terminal-helper-unavailable"
@@ -25,7 +25,7 @@ func watchSelectTerminal(parent context.Context, s watchSample) string {
 	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()
 	input, _ := json.Marshal(s)
-	cmd := helperCommand(ctx, exe, string(input), "terminal-select", strconv.FormatUint(uint64(s.PID), 10))
+	cmd := helperCommand(ctx, exe, string(input), action, strconv.FormatUint(uint64(s.PID), 10))
 	cmd.WaitDelay = 100 * time.Millisecond
 	out, err := cmd.Output()
 	if ctx.Err() != nil {
@@ -104,9 +104,9 @@ func (o *watchUIAObject) call(slot int, args ...uintptr) bool {
 
 func (o *watchUIAObject) release() { o.call(2) }
 
-func (o *watchUIAObject) name() (string, bool) {
+func (o *watchUIAObject) stringProperty(slot int) (string, bool) {
 	var bstr *uint16
-	if !o.call(23, uintptr(unsafe.Pointer(&bstr))) {
+	if !o.call(slot, uintptr(unsafe.Pointer(&bstr))) {
 		return "", false
 	}
 	if bstr == nil {
@@ -116,11 +116,15 @@ func (o *watchUIAObject) name() (string, bool) {
 	return windows.UTF16PtrToString(bstr), true
 }
 
-func watchDoSelectTerminal(s watchSample) string {
-	return watchDoTerminalTab(s, false)
+func watchDoTerminalTab(s watchSample, verifyOnly bool) string {
+	if verifyOnly {
+		return watchTerminalAction(s, "terminal-title")
+	}
+	return watchTerminalAction(s, "terminal-select")
 }
 
-func watchDoTerminalTab(s watchSample, verifyOnly bool) string {
+func watchTerminalAction(s watchSample, action string) string {
+	verifyOnly := action == "terminal-title"
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if attach(s.PID) != nil || !watchTerminalOwnerMatches(s, verifyOnly) {
@@ -185,7 +189,7 @@ func watchDoTerminalTab(s watchSample, verifyOnly bool) string {
 		}
 		elements = append(elements, element)
 		var ok bool
-		if names[i], ok = element.name(); !ok {
+		if names[i], ok = element.stringProperty(23); !ok {
 			return "terminal-tab-changed"
 		}
 	}
@@ -203,16 +207,57 @@ func watchDoTerminalTab(s watchSample, verifyOnly bool) string {
 		return "terminal-tab-not-selectable"
 	}
 	defer pattern.release()
-	name, ok := element.name()
+	name, ok := element.stringProperty(23)
 	if !ok || name != title || watchTerminalConsoleTitle() != title || !watchTerminalOwnerValid(s) {
 		return "terminal-tab-changed"
 	}
-	if !pattern.call(3) { // IUIAutomationSelectionItemPattern.Select
+	if action != "terminal-focus" && !pattern.call(3) { // IUIAutomationSelectionItemPattern.Select
 		return "terminal-tab-selection-failed"
 	}
 	var selected int32
 	if !pattern.call(6, uintptr(unsafe.Pointer(&selected))) || selected == 0 || !watchTerminalOwnerValid(s) {
 		return "terminal-tab-selection-unconfirmed"
+	}
+	if action == "terminal-focus" {
+		// Windows Terminal exposes each pane as Text with class TermControl
+		// and the live console title as HelpText, including in split tabs.
+		variant.value[0] = 50020 // UIA_TextControlTypeId
+		var textCondition, items *watchUIAObject
+		if !automation.call(23, 30003, uintptr(unsafe.Pointer(&variant)), uintptr(unsafe.Pointer(&textCondition))) || textCondition == nil {
+			return "terminal-input-unavailable"
+		}
+		defer textCondition.release()
+		if !window.call(6, 4, uintptr(unsafe.Pointer(textCondition)), uintptr(unsafe.Pointer(&items))) || items == nil {
+			return "terminal-input-unavailable"
+		}
+		defer items.release()
+		if !items.call(3, uintptr(unsafe.Pointer(&count))) || count > 256 {
+			return "terminal-input-unavailable"
+		}
+		var input *watchUIAObject
+		for i := int32(0); i < count; i++ {
+			var item *watchUIAObject
+			if !items.call(4, uintptr(i), uintptr(unsafe.Pointer(&item))) || item == nil {
+				return "terminal-input-changed"
+			}
+			defer item.release()
+			if class, _ := item.stringProperty(30); class == "TermControl" {
+				if help, _ := item.stringProperty(31); help == title {
+					if input != nil {
+						return "terminal-input-ambiguous"
+					}
+					input = item
+				}
+			}
+		}
+		foreground, _, _ := watchUser.NewProc("GetForegroundWindow").Call()
+		if input == nil || foreground != s.HWND || watchTerminalConsoleTitle() != title || !pattern.call(6, uintptr(unsafe.Pointer(&selected))) || selected == 0 {
+			return "terminal-input-changed"
+		}
+		var focused int32
+		if !input.call(3) || !input.call(26, uintptr(unsafe.Pointer(&focused))) || focused == 0 {
+			return "terminal-input-focus-unconfirmed"
+		}
 	}
 	return ""
 }
