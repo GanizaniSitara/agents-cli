@@ -406,7 +406,10 @@ to injection, which could duplicate a message.
 
 Native sends run the target's exact executable with its own `CODEX_HOME`,
 including the default `.codex` home when the caller uses `.codex-second`.
-`variant: codex2` distinguishes the second account. `--no-enter` always uses
+To label Codex profiles in the watcher and the JSON `variant` field, create
+`%APPDATA%\agents-cli\codex-profiles.json` with absolute profile paths as keys,
+for example `{"C:/Users/me/.codex-work":"work"}`. Unlisted profiles display
+as `codex`, and all profiles use `codex` for tool filtering. `--no-enter` always uses
 injection in auto mode; explicit native plus `--no-enter` is rejected.
 Queue calls are bounded to 20 seconds; a timeout does not prove non-delivery.
 Without `--allow-argv`, auto uses console injection. Explicit native sends
