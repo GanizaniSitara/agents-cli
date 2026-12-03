@@ -371,6 +371,10 @@ func TestWatchNameActualConsoleAndStaleIdentity(t *testing.T) {
 	if review.Action != "accept" || review.Name != "Edited approved title" {
 		t.Fatalf("review %+v", review)
 	}
+	if watchWindowTitle(s.HWND) != s.Title {
+		t.Fatal("dialog changed title before background apply")
+	}
+	watchFinishRename(context.Background(), os.Args[0], review)
 	if watchWindowTitle(s.HWND) != "Edited approved title" {
 		t.Fatal("edited approval did not change actual title")
 	}
