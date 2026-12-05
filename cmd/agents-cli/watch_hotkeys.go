@@ -333,12 +333,12 @@ func watchShortcutRow(frame watchPanelFrame, id uintptr) (watchPanelPress, bool)
 
 // activateWatchRow activates an explicitly selected row and reports the
 // outcome so the rotation can fall through past a failed desktop pull.
-func (a *watchApp) activateWatchRow(p watchPanelPress, releaseY int) string {
+func (a *watchApp) activateWatchRow(p watchPanelPress, releaseY int, theme watchTheme) string {
 	a.selectionID++
-	return a.activateWatchRowSelected(p, releaseY, false)
+	return a.activateWatchRowSelected(p, releaseY, theme, false)
 }
 
-func (a *watchApp) activateWatchRowSelected(p watchPanelPress, releaseY int, terminalSelected bool) string {
+func (a *watchApp) activateWatchRowSelected(p watchPanelPress, releaseY int, theme watchTheme, terminalSelected bool) string {
 	row := p.Row
 	state := watchReadTarget(row.Sample)
 	problem := watchTargetProblem(row.Sample, state)
@@ -354,7 +354,7 @@ func (a *watchApp) activateWatchRowSelected(p watchPanelPress, releaseY int, ter
 	}
 	// Only a session click or an explicit session shortcut calls this path.
 	settings := a.currentSettings()
-	pulseColour := watchPulseColour(row, loadWatchTheme(a.dir), p.Trigger == "double-click")
+	pulseColour := watchPulseColour(row, theme, p.Trigger == "double-click")
 	// A window on another desktop reports cloaked until it is pulled onto the
 	// current one, so the cloaked guard runs after the move for those rows and
 	// before activation for rows already on the current desktop.

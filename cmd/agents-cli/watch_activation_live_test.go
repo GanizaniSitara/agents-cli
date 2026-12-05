@@ -45,7 +45,7 @@ func TestWatchActivationLivePreservesPlacement(t *testing.T) {
 		var before, after watchRect
 		watchUser.NewProc("GetWindowRect").Call(hwnd, uintptr(unsafe.Pointer(&before)))
 		zoomBefore, _, _ := watchUser.NewProc("IsZoomed").Call(hwnd)
-		app.activateWatchRow(watchPanelPress{Row: *entry, Time: time.Now()}, 0)
+		app.activateWatchRow(watchPanelPress{Row: *entry, Time: time.Now()}, 0, defaultWatchTheme())
 		time.Sleep(1200 * time.Millisecond) // includes all three pulses
 		watchUser.NewProc("GetWindowRect").Call(hwnd, uintptr(unsafe.Pointer(&after)))
 		zoomAfter, _, _ := watchUser.NewProc("IsZoomed").Call(hwnd)

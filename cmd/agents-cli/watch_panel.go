@@ -290,7 +290,7 @@ func watchPanel(a *watchApp) error {
 			} else if r.generation == a.selectionID {
 				a.acceptDesktopState(watchBatch{CurrentDesktop: r.target, Desktops: desktops})
 				if r.press.Kind == "row" {
-					a.activateWatchRow(r.press, r.y)
+					a.activateWatchRow(r.press, r.y, theme)
 				}
 			}
 			watchUser.NewProc("InvalidateRect").Call(window, 0, 0)
@@ -308,7 +308,7 @@ func watchPanel(a *watchApp) error {
 					a.logClick(request.Press, request.ReleaseY, watchReadTarget(request.Press.Row.Sample), result.Problem, false, false)
 					return 0
 				}
-				if a.activateWatchRowSelected(request.Press, request.ReleaseY, true) == "activation-requested" && request.Press.Trigger == "first-row-shortcut" {
+				if a.activateWatchRowSelected(request.Press, request.ReleaseY, theme, true) == "activation-requested" && request.Press.Trigger == "first-row-shortcut" {
 					go func() {
 						s := request.Press.Row.Sample
 						problem := watchTerminalHelper(terminalContext, s, "terminal-focus")
@@ -454,7 +454,7 @@ func watchPanel(a *watchApp) error {
 					// A failed desktop pull must not dead-end the rotation: fall
 					// through to the next attention candidate and log each attempt.
 					for attempt := 0; attempt < len(rows)+1; attempt++ {
-						outcome := a.activateWatchRow(p, p.Y)
+						outcome := a.activateWatchRow(p, p.Y, theme)
 						if outcome != "desktop-move-failed" || !pendingFirstRow {
 							break
 						}
@@ -893,7 +893,7 @@ func watchPanel(a *watchApp) error {
 			// A row click on another desktop pulls that window onto the
 			// current desktop during activation; the owner's desktop never
 			// switches. Desktop summaries keep the explicit go-to action.
-			a.activateWatchRow(p, releaseY)
+			a.activateWatchRow(p, releaseY, theme)
 			watchSetLift(window, true)
 			return 0
 		case 0x14: // WM_ERASEBKGND: the paint buffer supplies the background.
