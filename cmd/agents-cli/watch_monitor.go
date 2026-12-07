@@ -120,7 +120,8 @@ func monitorLabel(m watchMonitor) string {
 }
 
 func loadWatchSettings(dir string) watchSettings {
-	settings := watchSettings{FirstRowShortcut: watchDefaultFirstRowShortcut}
+	// An explicit "Off" is saved and overrides these defaults.
+	settings := watchSettings{FirstRowShortcut: watchDefaultFirstRowShortcut, RenameShortcut: watchDefaultRenameShortcut}
 	if b, err := os.ReadFile(filepath.Join(dir, "settings.json")); err == nil {
 		_ = json.Unmarshal(b, &settings)
 	}

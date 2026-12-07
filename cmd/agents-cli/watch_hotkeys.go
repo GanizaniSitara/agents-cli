@@ -52,6 +52,7 @@ const watchFirstRowHotkey = 0x4200
 const watchParkHotkey = 0x4201
 const watchRenameHotkey = 0x4202
 const watchDefaultFirstRowShortcut = "Ctrl+Win+Z"
+const watchDefaultRenameShortcut = "Ctrl+Win+R"
 
 type watchShortcutHealth struct {
 	Binding    string `json:"binding"`
