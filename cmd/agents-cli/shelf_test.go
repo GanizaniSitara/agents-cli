@@ -229,3 +229,32 @@ func TestShelfNativeSearchAndCloseWithoutFocusChange(t *testing.T) {
 		t.Fatal("hidden validation stole focus")
 	}
 }
+func TestShelfRemoveOnlySelectedEntry(t *testing.T) {
+	dir := t.TempDir()
+	err := shelfUpdate(dir, func(entries *[]shelfEntry) error {
+		*entries = []shelfEntry{{ID: "saved", State: "resumed"}, {ID: "busy", State: "preparing"}}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdShelf([]string{"remove", "busy", "--state-dir", dir}); err == nil {
+		t.Fatal("removed entry during shelving")
+	}
+	if err := cmdShelf([]string{"remove", "saved", "--state-dir", dir}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := shelfRead(dir)
+	if err != nil || len(entries) != 1 || entries[0].ID != "busy" {
+		t.Fatalf("remaining entries %v, error %v", entries, err)
+	}
+}
+
+func TestShelfSendAcceptsOnlyShelfCommands(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	for _, args := range [][]string{{"1", "hello"}, {"1", "/rename x"}, {"1"}, {"1", "/exit", "extra"}} {
+		if err := cmdShelfSend(args); err == nil || !strings.HasPrefix(err.Error(), "usage:") {
+			t.Fatalf("%q accepted: %v", args, err)
+		}
+	}
+}

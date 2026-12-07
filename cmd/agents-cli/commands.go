@@ -115,11 +115,8 @@ func cmdSend(args []string) (result error) {
 		return err
 	}
 	audit.resolve(s, procs)
-	if !s.Alive {
-		return fmt.Errorf("session %d is not running", s.PID)
-	}
-	if s.Variant == "wsl" {
-		return errors.New("WSL session supports discovery and reading only")
+	if err := sendable(s); err != nil {
+		return err
 	}
 	if s.Tool == "claude" && procs.ancestorNamed(uint32(windows.GetCurrentProcessId()), "claude.exe") && !p.boolean("force") {
 		return errors.New("target is a Claude session and so is the caller: use the native SendMessage tool, or pass --force")
@@ -175,12 +172,27 @@ func cmdSend(args []string) (result error) {
 		audit.sent(s, "native", true, true)
 		return nil
 	}
+	return deliverInject(audit, s, text, !p.boolean("no-enter"), p.boolean("force"))
+}
+
+func sendable(s *Session) error {
+	if !s.Alive {
+		return fmt.Errorf("session %d is not running", s.PID)
+	}
+	if s.Variant == "wsl" {
+		return errors.New("WSL session supports discovery and reading only")
+	}
+	return nil
+}
+
+// deliverInject types text into the session's console and records the
+// outcome. Who may send to whom is the caller's policy, not decided here.
+func deliverInject(audit *sendAudit, s *Session, text string, enter, force bool) error {
 	if s.Tool == "agy" {
-		enter := !p.boolean("no-enter")
 		if err := audit.dispatch("inject"); err != nil {
 			return err
 		}
-		submitted, err := liveAGYConsole.send(s, text, enter, p.boolean("force"))
+		submitted, err := liveAGYConsole.send(s, text, enter, force)
 		if err != nil {
 			return err
 		}
@@ -188,7 +200,6 @@ func cmdSend(args []string) (result error) {
 		return nil
 	}
 	if s.Tool == "copilot" {
-		enter := !p.boolean("no-enter")
 		if err := audit.dispatch("inject"); err != nil {
 			return err
 		}
@@ -199,7 +210,6 @@ func cmdSend(args []string) (result error) {
 		audit.sent(s, "inject", enter, submitted)
 		return nil
 	}
-	enter := !p.boolean("no-enter")
 	send := inject
 	if s.Tool == "gemini" {
 		send = liveGeminiConsole.inject

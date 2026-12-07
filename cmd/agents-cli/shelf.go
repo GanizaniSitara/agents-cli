@@ -165,8 +165,7 @@ func shelfSend(s watchSample, text string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, "send", strconv.FormatUint(uint64(s.PID), 10), "--stdin", "--via", "inject")
-	cmd.Stdin = strings.NewReader(text)
+	cmd := exec.CommandContext(ctx, exe, "_shelf-send", strconv.FormatUint(uint64(s.PID), 10), text)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	cmd.WaitDelay = 100 * time.Millisecond
 	b, err := cmd.Output()
@@ -180,6 +179,30 @@ func shelfSend(s watchSample, text string) error {
 		return errors.New("Submission uncertain; nothing resent. Inspect the session")
 	}
 	return nil
+}
+
+// cmdShelfSend delivers the shelf's own fixed commands after the owner has
+// confirmed shelving in the watcher. send's agent-to-agent caller policy does
+// not apply to this, so nothing but these commands is accepted.
+func cmdShelfSend(args []string) (result error) {
+	audit := startSendAudit("shelf")
+	defer func() { audit.finish(result, false) }()
+	if len(args) != 2 || (args[1] != "/exit" && args[1] != "/status") {
+		return errors.New("usage: agents-cli _shelf-send PID /exit|/status")
+	}
+	audit.input(len(args[1]), true, false, "")
+	s, procs, err := lookup(args[0])
+	if err != nil {
+		return err
+	}
+	audit.resolve(s, procs)
+	if err := sendable(s); err != nil {
+		return err
+	}
+	if err := selfSlashRefusal(s, "inject", args[1]); err != nil {
+		return err
+	}
+	return deliverInject(audit, s, args[1], true, false)
 }
 
 var shelfUUID = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
@@ -530,7 +553,10 @@ func shelfResume(dir, id string) error {
 		if e.Conversation == "" || e.State == "pending" || e.State == "preparing" || (e.State == "closing" && shelfSourceAlive(*e)) {
 			return errors.New("This entry is not ready to resume")
 		}
-		if shelfSourceAlive(*e) || shelfAlive(e.ResumedPID, e.ResumedStart) {
+		if shelfAlive(e.ResumedPID, e.ResumedStart) {
+			return errShelfResumed
+		}
+		if shelfSourceAlive(*e) {
 			return errors.New("Session is already open; no duplicate was started")
 		}
 		if e.Tool != "claude" && e.Tool != "codex" {
@@ -627,7 +653,7 @@ func shelfStartConsole(exe string, args []string, dir string, env []string) (uin
 		environment = append(environment, encoded...)
 	}
 	environment = append(environment, 0, 0)
-	startup := windows.StartupInfo{Cb: uint32(unsafe.Sizeof(windows.StartupInfo{})), Flags: windows.STARTF_USESHOWWINDOW, ShowWindow: windows.SW_HIDE}
+	startup := windows.StartupInfo{Cb: uint32(unsafe.Sizeof(windows.StartupInfo{})), Flags: windows.STARTF_USESHOWWINDOW, ShowWindow: windows.SW_SHOWNOACTIVATE}
 	var process windows.ProcessInformation
 	if err := windows.CreateProcess(application, command, nil, nil, false, windows.CREATE_NEW_CONSOLE|windows.CREATE_UNICODE_ENVIRONMENT, &environment[0], cwd, &startup, &process); err != nil {
 		return 0, err
@@ -664,6 +690,23 @@ func cmdShelf(args []string) error {
 			return errors.New("Use shelf resume ID")
 		}
 		return shelfResumeAndPresent(dir, p.pos[1])
+	case "remove":
+		if len(p.pos) != 2 {
+			return errors.New("Use shelf remove ID")
+		}
+		return shelfUpdate(dir, func(entries *[]shelfEntry) error {
+			for i, entry := range *entries {
+				if entry.ID != p.pos[1] {
+					continue
+				}
+				if entry.State == "preparing" || (entry.State == "closing" && shelfSourceAlive(entry)) {
+					return errors.New("Shelving is still in progress")
+				}
+				*entries = slices.Delete(*entries, i, i+1)
+				return nil
+			}
+			return errors.New("Shelf entry no longer exists")
+		})
 	case "cancel":
 		if len(p.pos) != 2 {
 			return errors.New("Use shelf cancel ID")

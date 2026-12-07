@@ -29,7 +29,7 @@ func runWithDeadline(args []string, dispatch func([]string) error) error {
 		if verb == "send" {
 			message += "; input may already be delivered; inspect tail before retrying"
 		}
-		if verb == "send" || verb == "key" {
+		if verb == "send" || verb == "key" || verb == "_shelf-send" {
 			if audit := currentSendAudit(); audit != nil {
 				done := make(chan struct{})
 				go func() { audit.finish(context.DeadlineExceeded, true); close(done) }()
