@@ -22,13 +22,17 @@ func watchShelfOwner() uintptr {
 }
 
 func watchShelfMessage(text string, confirm bool) bool {
+	return watchShelfOwnedMessage(watchShelfOwner(), text, confirm)
+}
+
+func watchShelfOwnedMessage(owner uintptr, text string, confirm bool) bool {
 	flags := uintptr(0x40000 | 0x10000)
 	if confirm {
 		flags |= 0x4 | 0x100
 	} else {
 		flags |= 0x40
 	}
-	r, _, _ := watchUser.NewProc("MessageBoxW").Call(watchShelfOwner(), uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(text))), uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Session Shelf"))), flags)
+	r, _, _ := watchUser.NewProc("MessageBoxW").Call(owner, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(text))), uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Session Shelf"))), flags)
 	return r == 6
 }
 
@@ -140,7 +144,7 @@ func watchShelfDialog(dir string, show bool) error {
 	var rows []shelfEntry
 	var lastShelfTime time.Time
 	var lastShelfSize int64
-	var resume, cancelPending, closeButton uintptr
+	var resume, remove, cancelPending, closeButton uintptr
 	busy := false
 	resuming := false
 	result := make(chan error, 1)
@@ -200,6 +204,9 @@ func watchShelfDialog(dir string, show bool) error {
 			}
 		case 0x111:
 			id := wp & 0xffff
+			if id == 11 && wp>>16 == 2 { // LBN_DBLCLK
+				id = 1
+			}
 			if id == 11 && wp>>16 == 1 {
 				index, _, _ := watchUser.NewProc("SendMessageW").Call(list, 0x188, 0, 0)
 				if index < uintptr(len(rows)) {
@@ -225,26 +232,33 @@ func watchShelfDialog(dir string, show bool) error {
 				}
 				return 0
 			}
-			if (id == 1 || id == 3) && !busy {
+			if (id == 1 || id == 3 || id == 4) && !busy {
 				index, _, _ := watchUser.NewProc("SendMessageW").Call(list, 0x188, 0, 0)
 				if index >= uintptr(len(rows)) {
 					return 0
 				}
 				entry := rows[index]
+				if id == 4 && !watchShelfOwnedMessage(hwnd, "Remove "+entry.Name+" from the shelf? Its conversation history will be kept.", true) {
+					return 0
+				}
 				busy = true
 				resuming = id == 1
-				for _, control := range []uintptr{edit, list, resume, cancelPending, closeButton} {
+				for _, control := range []uintptr{edit, list, resume, remove, cancelPending, closeButton} {
 					watchUser.NewProc("EnableWindow").Call(control, 0)
 				}
 				if resuming {
 					setText(resume, "Resuming…")
 					setText(status, "Resuming "+entry.Name+"…")
+				} else if id == 4 {
+					setText(status, "Removing shelf entry…")
 				} else {
 					setText(status, "Cancelling pending request…")
 				}
 				go func() {
 					var err error
-					if id == 3 {
+					if id == 4 {
+						err = watchShelfAction(dir, "remove", entry.ID, "")
+					} else if id == 3 {
 						err = watchShelfAction(dir, "cancel", entry.ID, "")
 					} else {
 						err = watchShelfAction(dir, "resume", entry.ID, "")
@@ -261,7 +275,7 @@ func watchShelfDialog(dir string, show bool) error {
 				watchUser.NewProc("DestroyWindow").Call(hwnd)
 				return 0
 			}
-			for _, control := range []uintptr{edit, list, resume, cancelPending, closeButton} {
+			for _, control := range []uintptr{edit, list, resume, remove, cancelPending, closeButton} {
 				watchUser.NewProc("EnableWindow").Call(control, 1)
 			}
 			setText(resume, "Resume")
@@ -300,6 +314,7 @@ func watchShelfDialog(dir string, show bool) error {
 	list = create("LISTBOX", "", 0x00a10001, 12, 66, 480, 164, 11)
 	status = create("STATIC", "Select a saved session to resume. Pending shelving can be cancelled.", 0, 12, 234, 480, 40, 0)
 	resume = create("BUTTON", "Resume", 0x10001, 172, 278, 100, 28, 1)
+	remove = create("BUTTON", "Remove", 0x10000, 62, 278, 100, 28, 4)
 	cancelPending = create("BUTTON", "Cancel pending", 0x10000, 282, 278, 110, 28, 3)
 	closeButton = create("BUTTON", "Close", 0x10000, 402, 278, 90, 28, 2)
 	refresh()

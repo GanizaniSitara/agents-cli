@@ -89,7 +89,7 @@ func shelfFixtureMain() bool {
 			}
 		}
 	}
-	if len(os.Args) > 1 && (os.Args[1] == "_attach" || os.Args[1] == "send" || os.Args[1] == "key" || os.Args[1] == "shelf") {
+	if len(os.Args) > 1 && (os.Args[1] == "_attach" || os.Args[1] == "send" || os.Args[1] == "_shelf-send" || os.Args[1] == "key" || os.Args[1] == "shelf") {
 		main()
 		os.Exit(0)
 	}

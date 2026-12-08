@@ -10,8 +10,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+var errShelfResumed = errors.New("Session is already open")
+
 func shelfResumeAndPresent(dir, id string) error {
-	if err := shelfResume(dir, id); err != nil {
+	if err := shelfResume(dir, id); err != nil && !errors.Is(err, errShelfResumed) {
 		return err
 	}
 	entries, err := shelfRead(dir)
@@ -55,10 +57,31 @@ func shelfPresent(e shelfEntry) error {
 	if watchValidName(e.Name) {
 		k32.NewProc("SetConsoleTitleW").Call(uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(e.Name))))
 	}
-	watchUser.NewProc("ShowWindowAsync").Call(hwnd, 4) // SW_SHOWNOACTIVATE
+	target := watchCurrentDesktop()
+	manager, release := openWatchDesktopManager()
+	defer release()
+	// With one desktop the window cannot be elsewhere, and the fallback
+	// "single-desktop" ID would never equal the window's GUID.
+	if desktops := watchDesktops(); manager != nil && target != "" && len(desktops) > 1 {
+		actual, _ := windowWatchDesktop(manager, hwnd, desktops)
+		if actual != "" && actual != target {
+			return errors.New("This session is open on another desktop. Select it in the watcher")
+		}
+	}
+	visible, _, _ := watchUser.NewProc("IsWindowVisible").Call(hwnd)
+	minimized, _, _ := watchUser.NewProc("IsIconic").Call(hwnd)
+	if visible == 0 || minimized != 0 {
+		watchUser.NewProc("ShowWindowAsync").Call(hwnd, 4) // SW_SHOWNOACTIVATE
+	}
 	for {
 		visible, _, _ := watchUser.NewProc("IsWindowVisible").Call(hwnd)
-		if visible != 0 {
+		minimized, _, _ := watchUser.NewProc("IsIconic").Call(hwnd)
+		if visible != 0 && minimized == 0 {
+			// Raise above ordinary windows without moving, resizing or taking focus.
+			ok, _, err := watchUser.NewProc("SetWindowPos").Call(hwnd, 0, 0, 0, 0, 0, 0x13)
+			if ok == 0 {
+				return err
+			}
 			return nil
 		}
 		if time.Now().After(until) {

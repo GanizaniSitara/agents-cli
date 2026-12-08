@@ -179,6 +179,9 @@ func TestActionHotkeyCollisionAndSettings(t *testing.T) {
 	if got.ParkShortcut != want.ParkShortcut || got.RenameShortcut != want.RenameShortcut || got.FirstRowShortcut != want.FirstRowShortcut || got.Shortcuts != want.Shortcuts {
 		t.Fatal("independent settings lost")
 	}
+	if got := loadWatchSettings(t.TempDir()); got.RenameShortcut != "Ctrl+Win+R" || got.ParkShortcut != "" {
+		t.Fatal("rename shortcut not on by default", got.RenameShortcut)
+	}
 	for _, key := range []uintptr{'P', 'R'} {
 		if watchShortcutReleased(func(k uintptr) bool { return k == key }) {
 			t.Fatal("action key still down accepted")
