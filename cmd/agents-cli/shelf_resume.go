@@ -60,8 +60,10 @@ func shelfPresent(e shelfEntry) error {
 	target := watchCurrentDesktop()
 	manager, release := openWatchDesktopManager()
 	defer release()
-	if manager != nil && target != "" {
-		actual, _ := windowWatchDesktop(manager, hwnd, nil)
+	// With one desktop the window cannot be elsewhere, and the fallback
+	// "single-desktop" ID would never equal the window's GUID.
+	if desktops := watchDesktops(); manager != nil && target != "" && len(desktops) > 1 {
+		actual, _ := windowWatchDesktop(manager, hwnd, desktops)
 		if actual != "" && actual != target {
 			return errors.New("This session is open on another desktop. Select it in the watcher")
 		}
