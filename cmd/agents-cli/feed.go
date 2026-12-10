@@ -39,7 +39,29 @@ const (
 	feedLastLines  = 3
 	feedTextMarker = "feed-text" // presence opts screen excerpts into the feed
 	feedOwnerTag   = "OWNER:"
+	// Milliseconds keep `wait --after CURSOR` from dropping a second event
+	// logged in the same second; RFC3339 parsing accepts either form.
+	feedTimeLayout = "2006-01-02T15:04:05.000Z07:00"
 )
+
+// feedLast keeps the final lines of the agent's output. Claude's composer and
+// status footer survive masterLines, so trailing footer lines go first;
+// otherwise every Claude stop would quote its own status bar.
+func feedLast(lines []string) []string {
+	end := len(lines)
+	for end > 0 && feedFooter(lines[end-1]) {
+		end--
+	}
+	return lines[max(0, end-feedLastLines):end]
+}
+
+func feedFooter(line string) bool {
+	r := []rune(line)
+	return len(r) > 0 && (r[0] == '─' || r[0] == '━') || // labelled composer rule
+		line == ">" || strings.HasPrefix(line, "> ") || // composer, possibly with a draft
+		strings.HasPrefix(line, "⏵") || strings.HasPrefix(line, "⏸") || strings.Contains(line, "shift+tab") ||
+		watchContext([]string{line}) != "" // status line with the context gauge
+}
 
 var feedTicketPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]+-[0-9]+`)
 
@@ -71,12 +93,41 @@ func feedPreviousPath(path string) string {
 
 type feedFilter struct {
 	session string
+	except  []string
 	events  map[string]bool
 	match   *regexp.Regexp
 }
 
+// feedSessionIs matches a numeric ref against the pid and anything else
+// against the name or ticket, ignoring case. ref is already lower case.
+func feedSessionIs(ref string, e feedEvent) bool {
+	if pid, err := strconv.ParseUint(ref, 10, 32); err == nil {
+		return uint32(pid) == e.PID
+	}
+	return strings.Contains(strings.ToLower(e.Name), ref) || strings.Contains(strings.ToLower(e.Ticket), ref)
+}
+
 func parseFeedFilter(p parsed) (feedFilter, error) {
 	f := feedFilter{session: strings.ToLower(p.str("session", ""))}
+	if v := p.str("except", ""); v != "" {
+		for _, ref := range strings.Split(strings.ToLower(v), ",") {
+			if ref = strings.TrimSpace(ref); ref == "self" {
+				// A coordinator waiting on the feed must not wake on its own stop.
+				processes, err := snapshot()
+				if err != nil {
+					return f, err
+				}
+				root := processes.selfRoot()
+				if root == 0 {
+					return f, errors.New("--except self: cannot identify this session; pass its pid")
+				}
+				ref = strconv.FormatUint(uint64(root), 10)
+			}
+			if ref != "" {
+				f.except = append(f.except, ref)
+			}
+		}
+	}
 	if v := p.str("event", ""); v != "" {
 		f.events = map[string]bool{}
 		for _, e := range strings.Split(v, ",") {
@@ -103,12 +154,11 @@ func (f feedFilter) decode(line []byte) (feedEvent, bool) {
 	if e.Event == "" {
 		e.Event = "stopped"
 	}
-	if f.session != "" {
-		if pid, err := strconv.ParseUint(f.session, 10, 32); err == nil {
-			if uint32(pid) != e.PID {
-				return e, false
-			}
-		} else if !strings.Contains(strings.ToLower(e.Name), f.session) && !strings.Contains(strings.ToLower(e.Ticket), f.session) {
+	if f.session != "" && !feedSessionIs(f.session, e) {
+		return e, false
+	}
+	for _, ref := range f.except {
+		if feedSessionIs(ref, e) {
 			return e, false
 		}
 	}
@@ -149,22 +199,29 @@ func cmdFeed(args []string) error {
 		if err != nil || timeout <= 0 {
 			return errors.New("--timeout must be a positive duration")
 		}
+		batch, err := p.durationFlag("batch", 0)
+		if err != nil || batch < 0 {
+			return errors.New("--batch must be a nonnegative duration")
+		}
+		var after time.Time
+		if v := p.str("after", ""); v != "" {
+			if after, err = time.Parse(time.RFC3339, v); err != nil {
+				return fmt.Errorf("--after: %v", err)
+			}
+		}
+		start := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		var found *feedEvent
-		err = feedFollow(ctx, path, func(line []byte) bool {
-			if e, ok := filter.decode(line); ok {
-				found = &e
-				return true
-			}
-			return false
-		})
-		if found != nil {
-			emit(map[string]interface{}{"reason": "matched", "event": found})
+		events, matched, err := feedWait(ctx, path, filter, after, batch)
+		if len(events) > 0 {
+			emit(map[string]interface{}{"reason": "matched", "matched": matched, "events": events, "cursor": events[len(events)-1].Time})
 			return nil
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			emit(map[string]interface{}{"reason": "timeout", "log": path})
+			if after.IsZero() {
+				after = start
+			}
+			emit(map[string]interface{}{"reason": "timeout", "cursor": after.Format(feedTimeLayout), "log": path})
 			return nil
 		}
 		return err
@@ -174,7 +231,7 @@ func cmdFeed(args []string) error {
 	}
 	if p.boolean("follow") {
 		out := bufio.NewWriter(os.Stdout)
-		return feedFollow(context.Background(), path, func(line []byte) bool {
+		return feedFollow(context.Background(), path, false, func(line []byte) bool {
 			if _, ok := filter.decode(line); ok {
 				out.Write(line)
 				out.WriteByte('\n')
@@ -220,10 +277,64 @@ func cmdFeed(args []string) error {
 	return nil
 }
 
-// feedFollow calls fn for every complete line appended after it starts, until
-// fn returns true or ctx ends. A shrinking file means the watcher rotated it.
-func feedFollow(ctx context.Context, path string, fn func([]byte) bool) error {
+// feedWait collects matching events until the batch window after the first
+// match closes, keeping only the newest per session, so a burst of stops
+// costs a waiting agent one wake. With after set it first replays logged
+// events newer than that time, so re-arming with the returned cursor misses
+// nothing written in between.
+func feedWait(ctx context.Context, path string, filter feedFilter, after time.Time, batch time.Duration) (events []feedEvent, matched int, err error) {
+	window, closeWindow := context.WithCancel(ctx)
+	defer closeWindow()
+	take := func(line []byte) bool {
+		e, ok := filter.decode(line)
+		if !ok {
+			return false
+		}
+		if !after.IsZero() {
+			if at, err := time.Parse(time.RFC3339, e.Time); err != nil || !at.After(after) {
+				return false
+			}
+		}
+		matched++
+		for i := range events {
+			if events[i].PID == e.PID {
+				events = append(events[:i], events[i+1:]...)
+				break
+			}
+		}
+		events = append(events, e)
+		if matched == 1 {
+			if batch <= 0 {
+				return true
+			}
+			time.AfterFunc(batch, closeWindow)
+		}
+		return false
+	}
+	if !after.IsZero() {
+		if b, err := os.ReadFile(feedPreviousPath(path)); err == nil {
+			for _, line := range bytes.Split(b, []byte("\n")) {
+				if take(line) {
+					return events, matched, nil
+				}
+			}
+		}
+	}
+	err = feedFollow(window, path, !after.IsZero(), take)
+	if len(events) > 0 {
+		err = nil
+	}
+	return events, matched, err
+}
+
+// feedFollow calls fn for every complete line appended after it starts (or
+// every line, fromStart), until fn returns true or ctx ends. A shrinking file
+// means the watcher rotated it.
+func feedFollow(ctx context.Context, path string, fromStart bool, fn func([]byte) bool) error {
 	offset := int64(-1)
+	if fromStart {
+		offset = 0
+	}
 	var partial []byte
 	for {
 		info, err := os.Stat(path)
