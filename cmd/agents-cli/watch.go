@@ -256,6 +256,12 @@ func runWatch(args []string) error {
 			}
 		}
 	}
+	// The read worker inherits this; it decides whether screen text reaches the feed.
+	if _, err := os.Stat(filepath.Join(dir, feedTextMarker)); err == nil {
+		if err = os.Setenv("AGENTS_FEED_TEXT", "1"); err != nil {
+			return err
+		}
+	}
 	socket := os.Getenv("AGENTS_MASTER_SOCKET")
 	if socket == "" {
 		if _, err := os.Stat(filepath.Join(dir, "master-subscription.json")); err == nil {
@@ -501,9 +507,11 @@ func watchWorker(afterPID, cooldownPID uint32, dir string) error {
 			if err := step("read.classify"); err != nil {
 				return err
 			}
-			sample := watchSample{Session: s, HWND: hwnd, Signature: signature, DesktopID: desktopID, Desktop: desktop, Context: watchContext(r.Lines)}
-			if os.Getenv("AGENTS_MASTER_SOCKET") != "" {
+			sample := watchSample{Session: s, HWND: hwnd, Signature: signature, DesktopID: desktopID, Desktop: desktop, Context: watchContext(r.Lines), Owner: feedOwnerMarker(r.Lines)}
+			if os.Getenv("AGENTS_MASTER_SOCKET") != "" || os.Getenv("AGENTS_FEED_TEXT") != "" {
 				sample.MasterLines = masterLines(r.Lines)
+			}
+			if os.Getenv("AGENTS_MASTER_SOCKET") != "" {
 				if s.Tool == "vibe" {
 					sample.MasterPrompt = vibePermissionKey(r.Lines)
 				}
@@ -768,8 +776,9 @@ func (a *watchApp) readWorker() (result error) {
 				lines := s.MasterLines
 				s.MasterLines = nil
 				alive[s.PID] = true
-				if a.tracker.observe(s, time.Now()) {
-					a.queueEvent(s)
+				a.tracker.observe(s, time.Now())
+				if entry := a.tracker.entries[s.PID]; entry.Transition != "" {
+					a.queueEvent(entry.Transition, entry.Sample, lines)
 				}
 				if a.master != nil {
 					a.master.observe(*a.tracker.entries[s.PID], lines, s.Source == "adopted" || s.Tool == "other")
@@ -783,7 +792,9 @@ func (a *watchApp) readWorker() (result error) {
 				}
 			}
 			if !batch.Partial {
-				a.tracker.prune(alive)
+				for _, gone := range a.tracker.prune(alive) {
+					a.queueEvent("ended", gone, nil)
+				}
 				if a.master != nil && batch.Error == "" {
 					a.master.mu.Lock()
 					if !a.master.ready {
