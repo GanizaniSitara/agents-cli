@@ -67,6 +67,15 @@ func main() {
 		}
 		return
 	}
+	// feed reads a file only, so it needs no console watchdog; follow and
+	// wait run for as long as the caller asks.
+	if len(os.Args) > 1 && os.Args[1] == "feed" {
+		if err := cmdFeed(os.Args[2:]); err != nil {
+			emitError(err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && (os.Args[1] == "watch" || os.Args[1] == "_watch-worker") {
 		if err := runWatch(os.Args[1:]); err != nil {
 			emitError(err)
@@ -183,6 +192,13 @@ COMMANDS
   stop  <ref> --confirm <pid>               kill the session's process tree (logged)
   stops [--since 7d] [--scrub]              read log, or remove legacy private fields/old records
   sends [--since 1d] [--limit 50]          read send/key audit (metadata only)
+  feed  [--since 1h] [--limit 50] [FILTERS]  session transitions recorded by the watcher
+  feed  --follow [FILTERS]                 stream new transitions, one JSON line each
+  feed  wait [FILTERS] [--timeout 10m]     block until the next matching transition
+        FILTERS: --session REF (pid, or part of name/ticket) --event stopped,working,ended
+                 --match REGEX (raw JSON line)
+  feed  text on|off                        include the last screen lines in stop events
+                                           (off by default; applies at next watcher start)
   shelf list|ui                           saved sessions (JSON) / Shelf window
   shelf resume|cancel ID                  resume a saved session / cancel pending shelving
   shelf remove ID                         remove a shelf entry and keep its conversation

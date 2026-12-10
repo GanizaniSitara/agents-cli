@@ -16,7 +16,7 @@ func TestWatchBlockedDiskLeavesTrackerAndPanelResponsive(t *testing.T) {
 			a.tracker.observe(sample, time.Now())
 			a.save()
 			a.persistSettings(watchSettings{})
-			a.queueEvent(sample)
+			a.queueEvent("stopped", sample, nil)
 			entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			block := func(which string) {
 				if stage == which {
@@ -41,7 +41,7 @@ func TestWatchBlockedDiskLeavesTrackerAndPanelResponsive(t *testing.T) {
 					sample.State = "busy"
 					a.tracker.observe(sample, time.Now())
 					a.save()
-					a.queueEvent(sample)
+					a.queueEvent("stopped", sample, nil)
 					a.mu.Unlock()
 					a.persistSettings(watchSettings{SuggestSessionNames: i%2 == 0})
 				}
@@ -80,7 +80,7 @@ func TestWatchOutputWritesReceiptsSettingsAndEvents(t *testing.T) {
 	defer func() { close(a.stop); <-done }()
 	a.persistSettings(watchSettings{SuggestSessionNames: true, FirstRowShortcut: "Ctrl+Win+Z"})
 	a.save()
-	a.queueEvent(watchSample{Session: Session{PID: 123, Title: "Fixture"}})
+	a.queueEvent("stopped", watchSample{Session: Session{PID: 123, Title: "Fixture"}}, nil)
 	until := time.Now().Add(2 * time.Second)
 	for time.Now().Before(until) {
 		b, err := os.ReadFile(filepath.Join(a.dir, "status.json"))

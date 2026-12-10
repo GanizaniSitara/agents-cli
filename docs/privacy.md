@@ -23,6 +23,12 @@ itself contain sensitive text. Click diagnostics also record the foreground
 window title. Do not include this directory in a shared bug report without
 reviewing and redacting it. `--state-dir` can change its location.
 
+The event feed (`events.jsonl`, one rotated predecessor of up to 4 MiB) records
+session transitions with names, ticket IDs, tool, state and a boolean for an
+`OWNER:` marker. It stores no screen text unless the owner runs
+`agents-cli feed text on`, after which each stop event keeps the last three
+cleaned screen lines. That text is private data like `tail` output.
+
 Adopted names and mute settings live under `%APPDATA%\agents-cli`; stop audit
 records and send/key audit records live under `%LOCALAPPDATA%\agents-cli`.
 The send audit (`sends.jsonl`, one rotated predecessor) records process/session

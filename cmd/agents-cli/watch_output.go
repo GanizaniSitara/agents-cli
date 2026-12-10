@@ -64,7 +64,12 @@ func (a *watchApp) writeOutput() {
 				_ = windows.MoveFileEx(windows.StringToUTF16Ptr(tmp), windows.StringToUTF16Ptr(filepath.Join(a.dir, "status.json")), windows.MOVEFILE_REPLACE_EXISTING)
 			}
 		}, func(s watchSettings) { _ = saveWatchSettings(a.dir, s) }, func(events [][]byte) {
-			f, err := os.OpenFile(filepath.Join(a.dir, "events.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+			path := filepath.Join(a.dir, "events.jsonl")
+			if info, err := os.Stat(path); err == nil && info.Size() > feedLogLimit {
+				_ = os.Remove(feedPreviousPath(path))
+				_ = os.Rename(path, feedPreviousPath(path))
+			}
+			f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 			if err != nil {
 				return
 			}
@@ -122,10 +127,20 @@ func (a *watchApp) persistSettings(s watchSettings) {
 	}
 }
 
-func (a *watchApp) queueEvent(s watchSample) {
+// queueEvent records one feed transition. Screen lines are kept only when the
+// owner opted in with `feed text on`; otherwise the record is metadata only.
+func (a *watchApp) queueEvent(kind string, s watchSample, lines []string) {
 	if a.output == nil {
 		return
 	}
-	b, _ := json.Marshal(map[string]interface{}{"time": time.Now().Format(time.RFC3339), "pid": s.PID, "name": firstNonEmpty(s.Name, s.Title, strconv.Itoa(int(s.PID))), "waiting_on": firstNonEmpty(s.Reason, watchReason(s.State))})
+	e := feedEvent{
+		Time: time.Now().Format(time.RFC3339), Event: kind, PID: s.PID,
+		Name: firstNonEmpty(s.Name, s.Title, strconv.Itoa(int(s.PID))), Ticket: feedTicket(s.Session),
+		Tool: s.Tool, State: s.State, Phase: s.Phase, WaitingOn: firstNonEmpty(s.Reason, watchReason(s.State)), Owner: s.Owner,
+	}
+	if kind == "stopped" && os.Getenv("AGENTS_FEED_TEXT") != "" && len(lines) > 0 {
+		e.Last = lines[max(0, len(lines)-feedLastLines):]
+	}
+	b, _ := json.Marshal(e)
 	a.output.queueEvent(b)
 }

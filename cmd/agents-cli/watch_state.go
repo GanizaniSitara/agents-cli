@@ -26,6 +26,7 @@ type watchSample struct {
 	WorkProcesses      int         `json:"work_processes,omitempty"`
 	PendingQuestions   int         `json:"pending_questions,omitempty"`
 	Working            bool        `json:"working,omitempty"`
+	Owner              bool        `json:"owner,omitempty"` // OWNER: marker near the end of the screen
 }
 
 type watchEntry struct {
@@ -41,6 +42,9 @@ type watchEntry struct {
 	Dismissed  bool        `json:"-"`
 	Order      uint64      `json:"-"`
 	Changed    time.Time   `json:"changed"`
+	// Transition is the feed event from the latest observe: "stopped",
+	// "working" or empty. Unlike the notify result it ignores parking.
+	Transition string `json:"-"`
 }
 
 type watchTracker struct {
@@ -102,7 +106,11 @@ func (w *watchTracker) observe(s watchSample, now time.Time) (notify bool) {
 		}
 		w.entries[s.PID] = e
 	}
+	e.Transition = ""
 	defer func() {
+		if notify {
+			e.Transition = "stopped"
+		}
 		if e.Parked {
 			e.Attention = false
 			notify = false
@@ -148,6 +156,9 @@ func (w *watchTracker) observe(s watchSample, now time.Time) (notify bool) {
 		return notify
 	}
 	if s.State == "busy" {
+		if e.Stopped {
+			e.Transition = "working"
+		}
 		e.Busy, e.Stopped = true, false
 		e.Attention = false
 		e.Candidate = time.Time{}
@@ -198,12 +209,14 @@ func (w *watchTracker) togglePark(s watchSample) bool {
 	return true
 }
 
-func (w *watchTracker) prune(alive map[uint32]bool) {
-	for pid := range w.entries {
+func (w *watchTracker) prune(alive map[uint32]bool) (gone []watchSample) {
+	for pid, e := range w.entries {
 		if !alive[pid] {
+			gone = append(gone, e.Sample)
 			delete(w.entries, pid)
 		}
 	}
+	return gone
 }
 
 func (w *watchTracker) rows() []watchEntry {

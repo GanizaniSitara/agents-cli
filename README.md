@@ -269,7 +269,7 @@ footer/composer detector, including menus and permission waits.
 
 Local status, settings and event log live in
 `%LOCALAPPDATA%\agents-cli\watch`; `--state-dir DIR` overrides it. No screen text
-is saved. Session names can contain private information, so keep these files
+is saved unless you opt in with `feed text on` (see Event feed). Session names can contain private information, so keep these files
 local. Enable **Start with Windows** in Settings to start the background watcher
 at sign-in. Disable it there to remove the per-user startup registration.
 
@@ -306,6 +306,38 @@ For generic console sends (including Claude), an explicit `send` with Enter
 performs bounded screen checks to verify delivery even when polling is muted.
 It does not change the mute setting or emit the screen contents. Copilot's
 separate transport retains its no-screen-check behavior while muted.
+
+### Event feed
+
+The watcher appends one line to `events.jsonl` in its state directory each time
+a session changes state, so other agents can react without reading screens:
+
+```json
+{"time":"2026-12-10T16:02:11Z","event":"stopped","pid":1183128,"name":"OP-345","ticket":"OP-345","tool":"claude","state":"idle","phase":"finished","waiting_on":"idle / check","owner":true}
+```
+
+`event` is `stopped` (finished, asking a question or waiting at a prompt),
+`working` (a stopped session started again) or `ended` (its process went away).
+Parked sessions are included. `ticket` is taken from the launch-info task slug
+or the session name. `owner` is true when one of the last visible lines contains
+`OWNER:`, the convention for an agent that needs its owner. Lines written before
+the `event` field existed are read as `stopped`.
+
+```
+agents-cli feed --since 1h                         # recent transitions (JSON)
+agents-cli feed --follow --event stopped           # stream, one JSON line each
+agents-cli feed wait --session OP-345 --event stopped --timeout 30m
+```
+
+Filters work with every form: `--session REF` (a PID, or part of the name or
+ticket), `--event` (comma-separated) and `--match REGEX` against the raw JSON
+line. `feed wait` exits with `reason: matched` and the event, or `reason:
+timeout`. `follow` and `wait` see only lines written after they start. No model
+is involved anywhere. The log rotates at 4 MiB, keeping one previous file.
+
+Events carry metadata only. `agents-cli feed text on` also stores the last three
+cleaned screen lines in each `stopped` event as `last`. It takes effect at the
+next watcher start; `feed text off` stops it.
 
 `ls` and `tail` are passive local console reads: they do not prompt the target
 model. Model tokens are spent only if a coordinator interprets their output.
@@ -510,7 +542,8 @@ Malformed helper output is not echoed in errors. Codex native queue requires
 `--allow-argv`; its external CLI cannot currently accept the prompt privately.
 
 `tail` and `wait` deliberately return the target screen, which may contain
-sensitive material. `ls` returns session metadata. These outputs are not
+sensitive material. So does the event feed's `last` field after `feed text on`;
+it stays off by default. `ls` returns session metadata. These outputs are not
 automatically redacted: review where you send or retain them. A receiving AI
 provider may store prompts and screen output under its own policies.
 
