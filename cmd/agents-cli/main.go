@@ -194,9 +194,12 @@ COMMANDS
   sends [--since 1d] [--limit 50]          read send/key audit (metadata only)
   feed  [--since 1h] [--limit 50] [FILTERS]  session transitions recorded by the watcher
   feed  --follow [FILTERS]                 stream new transitions, one JSON line each
-  feed  wait [FILTERS] [--timeout 10m]     block until the next matching transition
+  feed  wait [FILTERS] [--timeout 10m] [--batch D] [--after CURSOR]
+                                           block until the next matching transition; --batch
+                                           gathers for D after it (newest per session); --after
+                                           replays events newer than a previous wait's cursor
         FILTERS: --session REF (pid, or part of name/ticket) --event stopped,working,ended
-                 --match REGEX (raw JSON line)
+                 --except REF[,REF] (self = the calling session) --match REGEX (raw JSON line)
   feed  text on|off                        include the last screen lines in stop events
                                            (off by default; applies at next watcher start)
   shelf list|ui                           saved sessions (JSON) / Shelf window
