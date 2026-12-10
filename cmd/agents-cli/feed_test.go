@@ -135,7 +135,7 @@ func TestFeedFollowSeesOnlyNewLinesAndSurvivesRotation(t *testing.T) {
 	got := make(chan string, 8)
 	done := make(chan error, 1)
 	go func() {
-		done <- feedFollow(ctx, path, func(line []byte) bool {
+		done <- feedFollow(ctx, path, false, func(line []byte) bool {
 			got <- string(line)
 			return string(line) == "end"
 		})
