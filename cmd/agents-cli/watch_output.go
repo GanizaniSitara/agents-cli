@@ -136,7 +136,7 @@ func (a *watchApp) queueEvent(kind string, s watchSample, lines []string) {
 	e := feedEvent{
 		Time: time.Now().Format(feedTimeLayout), Event: kind, PID: s.PID,
 		Name: firstNonEmpty(s.Name, s.Title, strconv.Itoa(int(s.PID))), Ticket: feedTicket(s.Session),
-		Tool: s.Tool, State: s.State, Phase: s.Phase, WaitingOn: firstNonEmpty(s.Reason, watchReason(s.State)), Owner: s.Owner,
+		Tool: s.Tool, State: s.State, Phase: s.Phase, WaitingOn: firstNonEmpty(s.Reason, watchReason(s.State)), Owner: s.Owner, Ask: s.Ask,
 	}
 	if kind == "stopped" && os.Getenv("AGENTS_FEED_TEXT") != "" && len(lines) > 0 {
 		e.Last = feedLast(lines)

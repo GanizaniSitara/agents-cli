@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -31,7 +32,26 @@ type feedEvent struct {
 	Phase     string   `json:"phase,omitempty"`
 	WaitingOn string   `json:"waiting_on,omitempty"`
 	Owner     bool     `json:"owner,omitempty"`
+	Ask       bool     `json:"ask,omitempty"`
 	Last      []string `json:"last,omitempty"`
+}
+
+// needsOwner separates a stop that waits on the owner (a question, the
+// OWNER: marker, an input prompt or an error such as a usage limit) from a
+// plain progress report.
+func (e feedEvent) needsOwner() bool {
+	return e.Event == "stopped" && (e.Ask || e.Owner || e.State == "prompt" || e.State == "error")
+}
+
+// feedAsk reports whether the agent's final lines put a question, so a
+// waiter can skip progress reports. A plain text test; no model reads them.
+func feedAsk(lines []string) bool {
+	for _, line := range feedLast(masterLines(lines)) {
+		if strings.HasSuffix(line, "?") || strings.Contains(line, "? ") {
+			return true
+		}
+	}
+	return false
 }
 
 const (
@@ -60,6 +80,7 @@ func feedFooter(line string) bool {
 	return len(r) > 0 && (r[0] == '─' || r[0] == '━') || // labelled composer rule
 		line == ">" || strings.HasPrefix(line, "> ") || // composer, possibly with a draft
 		strings.HasPrefix(line, "⏵") || strings.HasPrefix(line, "⏸") || strings.Contains(line, "shift+tab") ||
+		strings.HasPrefix(line, "✻ ") && strings.Contains(line, " for ") || // "✻ Worked for 11m 34s · done 18:29"
 		watchContext([]string{line}) != "" // status line with the context gauge
 }
 
@@ -96,6 +117,7 @@ type feedFilter struct {
 	except  []string
 	events  map[string]bool
 	match   *regexp.Regexp
+	ask     bool // only stops that need the owner
 }
 
 // feedSessionIs matches a numeric ref against the pid and anything else
@@ -108,7 +130,7 @@ func feedSessionIs(ref string, e feedEvent) bool {
 }
 
 func parseFeedFilter(p parsed) (feedFilter, error) {
-	f := feedFilter{session: strings.ToLower(p.str("session", ""))}
+	f := feedFilter{session: strings.ToLower(p.str("session", "")), ask: p.boolean("ask")}
 	if v := p.str("except", ""); v != "" {
 		for _, ref := range strings.Split(strings.ToLower(v), ",") {
 			if ref = strings.TrimSpace(ref); ref == "self" {
@@ -165,6 +187,9 @@ func (f feedFilter) decode(line []byte) (feedEvent, bool) {
 	if f.events != nil && !f.events[e.Event] {
 		return e, false
 	}
+	if f.ask && !e.needsOwner() {
+		return e, false
+	}
 	if f.match != nil && !f.match.Match(line) {
 		return e, false
 	}
@@ -178,7 +203,7 @@ func cmdFeed(args []string) error {
 			return nil
 		}
 	}
-	p, err := parseArgs(args, "follow")
+	p, err := parseArgs(args, "follow", "ask")
 	if err != nil {
 		return err
 	}
@@ -214,7 +239,23 @@ func cmdFeed(args []string) error {
 		defer cancel()
 		events, matched, err := feedWait(ctx, path, filter, after, batch)
 		if len(events) > 0 {
-			emit(map[string]interface{}{"reason": "matched", "matched": matched, "events": events, "cursor": events[len(events)-1].Time})
+			out := map[string]interface{}{"reason": "matched", "matched": matched, "events": events, "cursor": events[len(events)-1].Time}
+			if filter.ask {
+				// One wake carries the whole list: new asks in events, older
+				// ones still unanswered in waiting.
+				fresh := map[uint32]bool{}
+				for _, e := range events {
+					fresh[e.PID] = true
+				}
+				waiting := []feedEvent{}
+				for _, e := range feedOpen(dir, path, filter) {
+					if !fresh[e.PID] {
+						waiting = append(waiting, e)
+					}
+				}
+				out["waiting"] = waiting
+			}
+			emit(out)
 			return nil
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -225,6 +266,11 @@ func cmdFeed(args []string) error {
 			return nil
 		}
 		return err
+	}
+	if len(p.pos) > 0 && p.pos[0] == "asks" {
+		open := feedOpen(dir, path, filter)
+		emit(map[string]interface{}{"count": len(open), "waiting": open, "log": path})
+		return nil
 	}
 	if len(p.pos) > 0 {
 		return fmt.Errorf("unknown feed subcommand %q", p.pos[0])
@@ -275,6 +321,40 @@ func cmdFeed(args []string) error {
 	}
 	emit(map[string]interface{}{"count": len(events), "events": events, "log": path})
 	return nil
+}
+
+// feedOpen lists what waits on the owner now: each session's newest event,
+// kept when it needs the owner and the watcher still lists the session. A
+// session that started working again or ended drops off by itself.
+func feedOpen(dir, path string, filter feedFilter) []feedEvent {
+	filter.ask, filter.events, filter.match = false, nil, nil
+	latest := map[uint32]feedEvent{}
+	for _, name := range []string{feedPreviousPath(path), path} {
+		b, err := os.ReadFile(name)
+		if err != nil {
+			continue
+		}
+		for _, line := range bytes.Split(b, []byte("\n")) {
+			if e, ok := filter.decode(line); ok {
+				latest[e.PID] = e
+			}
+		}
+	}
+	live := map[uint32]bool{}
+	var receipt watchReceipt
+	if b, err := os.ReadFile(filepath.Join(dir, "status.json")); err == nil && json.Unmarshal(b, &receipt) == nil {
+		for _, row := range receipt.Sessions {
+			live[row.Sample.PID] = true
+		}
+	}
+	open := []feedEvent{}
+	for pid, e := range latest {
+		if e.needsOwner() && (len(live) == 0 || live[pid]) {
+			open = append(open, e)
+		}
+	}
+	sort.Slice(open, func(i, j int) bool { return open[i].Time < open[j].Time })
+	return open
 }
 
 // feedWait collects matching events until the batch window after the first

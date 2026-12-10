@@ -24,8 +24,8 @@ window title. Do not include this directory in a shared bug report without
 reviewing and redacting it. `--state-dir` can change its location.
 
 The event feed (`events.jsonl`, one rotated predecessor of up to 4 MiB) records
-session transitions with names, ticket IDs, tool, state and a boolean for an
-`OWNER:` marker. It stores no screen text unless the owner runs
+session transitions with names, ticket IDs, tool, state and booleans for an
+`OWNER:` marker and for a question in the final lines. It stores no screen text unless the owner runs
 `agents-cli feed text on`, after which each stop event keeps the last three
 cleaned screen lines. That text is private data like `tail` output.
 

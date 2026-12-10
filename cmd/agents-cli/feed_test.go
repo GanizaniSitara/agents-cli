@@ -147,6 +147,51 @@ func TestFeedLastSkipsClaudeFooter(t *testing.T) {
 	}
 }
 
+func TestFeedAskSeparatesQuestionsFromProgress(t *testing.T) {
+	footer := []string{"", "✻ Worked for 11m 34s · done 18:29", "────────", "> ", "admin | Opus 5.5 | ctx 73% left"}
+	ask := append([]string{"the repo's whole history.", "OK to trigger the UAC prompt for the restart now?"}, footer...)
+	mid := append([]string{"Shall I fix that? Details are on TECH-291."}, footer...)
+	progress := append([]string{"● Gemini is running cleanly: 899 of 4,678 batches done.", "I've restarted the watcher for another 30 minutes."}, footer...)
+	if !feedAsk(ask) || !feedAsk(mid) || feedAsk(progress) {
+		t.Fatalf("ask %v mid %v progress %v", feedAsk(ask), feedAsk(mid), feedAsk(progress))
+	}
+	if got := strings.Join(feedLast(masterLines(ask)), "|"); strings.Contains(got, "Worked for") {
+		t.Fatalf("turn timer kept: %q", got)
+	}
+}
+
+func TestFeedOpenListsLiveSessionsWaitingOnOwner(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "events.jsonl")
+	log := strings.Join([]string{
+		`{"time":"2026-12-10T18:01:00.000Z","event":"stopped","pid":1,"name":"asked","ask":true}`,
+		`{"time":"2026-12-10T18:02:00.000Z","event":"stopped","pid":2,"name":"answered","ask":true}`,
+		`{"time":"2026-12-10T18:03:00.000Z","event":"working","pid":2,"name":"answered"}`,
+		`{"time":"2026-12-10T18:04:00.000Z","event":"stopped","pid":3,"name":"progress","state":"idle"}`,
+		`{"time":"2026-12-10T18:05:00.000Z","event":"stopped","pid":4,"name":"gone","state":"prompt"}`,
+		`{"time":"2026-12-10T18:00:30.000Z","event":"stopped","pid":5,"name":"limit","state":"error"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(path, []byte(log), 0600); err != nil {
+		t.Fatal(err)
+	}
+	status := `{"sessions":[{"window":{"pid":1}},{"window":{"pid":2}},{"window":{"pid":3}},{"window":{"pid":5}}]}`
+	if err := os.WriteFile(filepath.Join(dir, "status.json"), []byte(status), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := parseArgs([]string{"--ask", "--event", "stopped"}, "follow", "ask")
+	f, _ := parseFeedFilter(p)
+	var names []string
+	for _, e := range feedOpen(dir, path, f) {
+		names = append(names, e.Name)
+	}
+	if strings.Join(names, ",") != "limit,asked" {
+		t.Fatalf("open: %v", names)
+	}
+	if _, ok := f.decode([]byte(`{"event":"stopped","pid":3,"state":"idle"}`)); ok {
+		t.Fatal("--ask let a progress report through")
+	}
+}
+
 func TestFeedExceptHidesNamedSessions(t *testing.T) {
 	p, _ := parseArgs([]string{"--except", "42,claude-spare"})
 	f, err := parseFeedFilter(p)

@@ -507,7 +507,7 @@ func watchWorker(afterPID, cooldownPID uint32, dir string) error {
 			if err := step("read.classify"); err != nil {
 				return err
 			}
-			sample := watchSample{Session: s, HWND: hwnd, Signature: signature, DesktopID: desktopID, Desktop: desktop, Context: watchContext(r.Lines), Owner: feedOwnerMarker(r.Lines)}
+			sample := watchSample{Session: s, HWND: hwnd, Signature: signature, DesktopID: desktopID, Desktop: desktop, Context: watchContext(r.Lines), Owner: feedOwnerMarker(r.Lines), Ask: feedAsk(r.Lines)}
 			if os.Getenv("AGENTS_MASTER_SOCKET") != "" || os.Getenv("AGENTS_FEED_TEXT") != "" {
 				sample.MasterLines = masterLines(r.Lines)
 			}
