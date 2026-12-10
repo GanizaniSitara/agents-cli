@@ -198,8 +198,10 @@ COMMANDS
                                            block until the next matching transition; --batch
                                            gathers for D after it (newest per session); --after
                                            replays events newer than a previous wait's cursor
+  feed  asks [FILTERS]                     live sessions whose latest stop waits on the owner
         FILTERS: --session REF (pid, or part of name/ticket) --event stopped,working,ended
                  --except REF[,REF] (self = the calling session) --match REGEX (raw JSON line)
+                 --ask (only stops that need the owner: a question, OWNER:, a prompt, an error)
   feed  text on|off                        include the last screen lines in stop events
                                            (off by default; applies at next watcher start)
   shelf list|ui                           saved sessions (JSON) / Shelf window

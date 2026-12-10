@@ -27,6 +27,7 @@ type watchSample struct {
 	PendingQuestions   int         `json:"pending_questions,omitempty"`
 	Working            bool        `json:"working,omitempty"`
 	Owner              bool        `json:"owner,omitempty"` // OWNER: marker near the end of the screen
+	Ask                bool        `json:"ask,omitempty"`   // the agent's final lines ask a question
 }
 
 type watchEntry struct {

@@ -338,16 +338,24 @@ unless `wait --after CURSOR` asks it to replay what was logged since an earlier
 wait. No model is involved anywhere. The log rotates at 4 MiB, keeping one
 previous file.
 
+`ask` is true when the agent's final lines contain a question. `--ask` keeps
+only stops that need the owner: a question, the `OWNER:` marker, an input
+prompt (`state: prompt`) or an error such as a usage limit. `feed asks` lists
+the live sessions whose newest event is such a stop; a session drops off once
+it starts working again or ends. Both are plain text tests, with no model.
+
 An agent that waits in a loop pays for every wake, so keep wakes rare:
 
 ```
-agents-cli feed wait --event stopped --except self --batch 5m --timeout 8h --after CURSOR
+agents-cli feed wait --ask --except self --batch 5m --timeout 8h --after CURSOR
 ```
 
 `--batch 5m` keeps gathering for five minutes after the first match and
 returns the newest event per session, so a burst of stops costs one wake.
-`--except self` stops the waiter waking on its own turns. Passing the returned
-`cursor` to the next wait's `--after` loses nothing written in between.
+With `--ask` the result also carries `waiting`: older asks still unanswered,
+so each wake holds the whole list. `--except self` stops the waiter waking on
+its own turns. Passing the returned `cursor` to the next wait's `--after` loses
+nothing written in between.
 
 Events carry metadata only. `agents-cli feed text on` also stores the last three
 cleaned screen lines in each `stopped` event as `last`. It takes effect at the
