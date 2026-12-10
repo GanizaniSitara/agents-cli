@@ -313,7 +313,7 @@ The watcher appends one line to `events.jsonl` in its state directory each time
 a session changes state, so other agents can react without reading screens:
 
 ```json
-{"time":"2026-12-10T16:02:11Z","event":"stopped","pid":1183128,"name":"OP-345","ticket":"OP-345","tool":"claude","state":"idle","phase":"finished","waiting_on":"idle / check","owner":true}
+{"time":"2026-12-10T16:02:11.402Z","event":"stopped","pid":1183128,"name":"OP-345","ticket":"OP-345","tool":"claude","state":"idle","phase":"finished","waiting_on":"idle / check","owner":true}
 ```
 
 `event` is `stopped` (finished, asking a question or waiting at a prompt),
@@ -330,10 +330,24 @@ agents-cli feed wait --session OP-345 --event stopped --timeout 30m
 ```
 
 Filters work with every form: `--session REF` (a PID, or part of the name or
-ticket), `--event` (comma-separated) and `--match REGEX` against the raw JSON
-line. `feed wait` exits with `reason: matched` and the event, or `reason:
-timeout`. `follow` and `wait` see only lines written after they start. No model
-is involved anywhere. The log rotates at 4 MiB, keeping one previous file.
+ticket), `--except REF[,REF]` (`self` is the calling session), `--event`
+(comma-separated) and `--match REGEX` against the raw JSON line. `feed wait`
+exits with `reason: matched`, the `events` and a `cursor`, or `reason: timeout`
+and a `cursor`. `follow` and `wait` see only lines written after they start,
+unless `wait --after CURSOR` asks it to replay what was logged since an earlier
+wait. No model is involved anywhere. The log rotates at 4 MiB, keeping one
+previous file.
+
+An agent that waits in a loop pays for every wake, so keep wakes rare:
+
+```
+agents-cli feed wait --event stopped --except self --batch 5m --timeout 8h --after CURSOR
+```
+
+`--batch 5m` keeps gathering for five minutes after the first match and
+returns the newest event per session, so a burst of stops costs one wake.
+`--except self` stops the waiter waking on its own turns. Passing the returned
+`cursor` to the next wait's `--after` loses nothing written in between.
 
 Events carry metadata only. `agents-cli feed text on` also stores the last three
 cleaned screen lines in each `stopped` event as `last`. It takes effect at the

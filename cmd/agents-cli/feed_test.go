@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -123,6 +125,86 @@ func TestFeedFilter(t *testing.T) {
 	check([]string{"--match", `"pid":42`}, line, true)
 	check([]string{"--match", "CARDS"}, line, false)
 	check(nil, []byte("not json"), false)
+}
+
+func TestFeedLastSkipsClaudeFooter(t *testing.T) {
+	for _, footer := range [][]string{
+		{"──────────── OP-345 ─", "admin | Opus 5.5 | ctx 73% left", "⏵⏵ bypass permissions on (shift+tab to cycle) · ← 13 agents"},
+		{">", "agents-cli | Opus 5.5 | ctx 100% left", "⏵⏵ auto mode on (shift+tab to cycle) · ← 13 agents"},
+		{"> half-typed draft", "⏸ plan mode on (shift+tab to cycle)"},
+	} {
+		lines := append([]string{"earlier", "Tests pass.", "Shall I install it?"}, footer...)
+		if got := strings.Join(feedLast(lines), "|"); got != "earlier|Tests pass.|Shall I install it?" {
+			t.Errorf("footer %q: got %q", footer, got)
+		}
+	}
+	codex := []string{"plus £6.65 postage.", "numbers.", "• 👍"}
+	if got := strings.Join(feedLast(codex), "|"); got != strings.Join(codex, "|") {
+		t.Errorf("codex text changed: %q", got)
+	}
+	if got := feedLast([]string{">", "admin | Opus 5.5 | ctx 50% left"}); len(got) != 0 {
+		t.Errorf("footer only: %q", got)
+	}
+}
+
+func TestFeedExceptHidesNamedSessions(t *testing.T) {
+	p, _ := parseArgs([]string{"--except", "42,claude-spare"})
+	f, err := parseFeedFilter(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line, want := range map[string]bool{
+		`{"event":"stopped","pid":42,"name":"OP-345"}`:                   false,
+		`{"event":"stopped","pid":7,"name":"CLAUDE-SPARE"}`:              false,
+		`{"event":"stopped","pid":8,"name":"EBAY"}`:                      true,
+		`{"event":"stopped","pid":420,"name":"other","ticket":"TECH-1"}`: true,
+	} {
+		if _, ok := f.decode([]byte(line)); ok != want {
+			t.Errorf("%s: got %v", line, ok)
+		}
+	}
+}
+
+func TestFeedWaitBatchesAndResumesFromCursor(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	at := func(sec int) string { return time.Date(2026, 12, 10, 17, 0, sec, 0, time.UTC).Format(feedTimeLayout) }
+	line := func(sec int, pid int, event string) string {
+		return `{"time":"` + at(sec) + `","event":"` + event + `","pid":` + strconv.Itoa(pid) + `,"name":"S` + strconv.Itoa(pid) + `"}` + "\n"
+	}
+	// Already logged before the wait: two stops after the cursor and one at it.
+	old := line(1, 1, "stopped") + line(2, 2, "stopped") + line(3, 1, "working") + line(4, 1, "stopped")
+	if err := os.WriteFile(path, []byte(old), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := parseArgs([]string{"--event", "stopped"})
+	f, _ := parseFeedFilter(p)
+	cursor, _ := time.Parse(time.RFC3339, at(1))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	events, matched, err := feedWait(ctx, path, f, cursor, 300*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// pid 1 at the cursor is skipped; its later stop replaces nothing older.
+	if matched != 2 || len(events) != 2 || events[0].PID != 2 || events[1].PID != 1 || events[1].Time != at(4) {
+		t.Fatalf("replay: matched %d %+v", matched, events)
+	}
+	// Without a batch window the first new match returns at once.
+	go func() {
+		time.Sleep(400 * time.Millisecond)
+		fh, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+		fh.WriteString(line(5, 3, "working") + line(6, 3, "stopped") + line(7, 4, "stopped"))
+		fh.Close()
+	}()
+	events, matched, err = feedWait(ctx, path, f, time.Time{}, 0)
+	if err != nil || matched != 1 || len(events) != 1 || events[0].PID != 3 {
+		t.Fatalf("live: %v matched %d %+v", err, matched, events)
+	}
+	short, stop := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer stop()
+	if events, _, err = feedWait(short, path, f, time.Time{}, time.Second); len(events) != 0 || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("quiet wait: %v %+v", err, events)
+	}
 }
 
 func TestFeedFollowSeesOnlyNewLinesAndSurvivesRotation(t *testing.T) {
