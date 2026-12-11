@@ -178,6 +178,7 @@ func testShelfNativeRoundTrip(t *testing.T, host bool) {
 	}
 	dir := t.TempDir()
 	foreground, _, _ := watchUser.NewProc("GetForegroundWindow").Call()
+	sample.Working = !host // Exercise immediate busy shelving as well as graceful idle exit.
 	if err := watchShelfAction(dir, "save", "", shelfReviewJSON(sample)); err != nil {
 		t.Fatal(err)
 	}

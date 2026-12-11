@@ -208,7 +208,7 @@ COMMANDS
   shelf resume|cancel ID                  resume a saved session / cancel pending shelving
   shelf remove ID                         remove a shelf entry and keep its conversation
   park|unpark self|<ref>                  set parking without closing the session
-  shelve self|<ref>                       open confirmation; save and close when idle
+  shelve self|<ref>                       save and close immediately
   watch start|run [--monitor N] [--stable 2s]
   watch monitors|desktops                  available screens and virtual desktops
   version

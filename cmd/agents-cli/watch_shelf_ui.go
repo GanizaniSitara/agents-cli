@@ -47,22 +47,7 @@ func watchShelfReview(dir string, s watchSample) error {
 		watchShelfMessage(fmt.Sprintf("Verified shelving is not yet available for %s. This session will stay open.", s.Tool), false)
 		return nil
 	}
-	p, err := peek(s.PID, 0)
-	if err != nil {
-		return err
-	}
-	name := firstNonEmpty(watchShortName(watchRowLabel(s)), s.Tool)
-	if !shelfIdle(s, p) {
-		if !watchShelfMessage(name+"\n\nShelve when idle?\nThe window will close after its resume details are saved. Cancel this request from Shelf or the row menu.", true) {
-			return nil
-		}
-		err = watchShelfAction(dir, "queue", "", shelfReviewJSON(s))
-	} else {
-		if !watchShelfMessage(name+"\n\nSave to Shelf and close this session?\nYou can resume it later with the same agent and account.", true) {
-			return nil
-		}
-		err = watchShelfAction(dir, "save", "", shelfReviewJSON(s))
-	}
+	err := watchShelfAction(dir, "save", "", shelfReviewJSON(s))
 	if err != nil {
 		watchShelfMessage(err.Error(), false)
 	}

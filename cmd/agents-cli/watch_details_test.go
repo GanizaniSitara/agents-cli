@@ -148,3 +148,16 @@ func TestWatchStatusesShareInputTileFormat(t *testing.T) {
 		t.Fatal("working should retain its quiet row")
 	}
 }
+func TestPrivateEyeWrappedQuota(t *testing.T) {
+	banner := []string{"■ You’ve hit your usage limit. Upgrade to Pro, visit", "https://chatgpt.com/settings/usage to purchase more credits or try again at 12:33 PM."}
+	footer := []string{"", "› Ask Codex to do anything", "", "  GPT-6.2-Astra low · ~ · Context 40% left", "  ← for agents · ? for shortcuts"}
+	for _, state := range []string{"idle", "busy", "prompt"} {
+		if phase, reason := watchPhase("codex", append(banner, footer...), state); phase != "error" || reason != "usage limit / quota" {
+			t.Fatalf("wrapped quota with %s state: %s %s", state, phase, reason)
+		}
+	}
+	recovered := append(banner, "", "› Try again", "", "• Published the issue.")
+	if phase, _ := watchPhase("codex", append(recovered, footer...), "idle"); phase != "idle" {
+		t.Fatalf("historical quota produced %s", phase)
+	}
+}

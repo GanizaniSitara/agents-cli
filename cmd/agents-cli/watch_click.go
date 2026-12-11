@@ -42,13 +42,14 @@ func panelRowHeight(compact bool) int {
 }
 
 type watchPanelFrame struct {
-	Compact    bool
-	Rows       []watchEntry
-	Summaries  []watchPanelSummary
-	Offset     int
-	Menu       bool
-	Generation uint64
-	PanelTop   int32
+	IncludeErrors bool
+	Compact       bool
+	Rows          []watchEntry
+	Summaries     []watchPanelSummary
+	Offset        int
+	Menu          bool
+	Generation    uint64
+	PanelTop      int32
 }
 
 type watchPanelPress struct {

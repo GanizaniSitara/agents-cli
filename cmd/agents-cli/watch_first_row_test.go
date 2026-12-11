@@ -175,3 +175,19 @@ func TestFirstRowDefaultEnabledButExplicitOffPreserved(t *testing.T) {
 		t.Fatal("default does not register Ctrl+Win+Z")
 	}
 }
+func TestNextSessionSkipsErrors(t *testing.T) {
+	rows := []watchEntry{
+		{Sample: watchSample{Session: Session{PID: 10, State: "error"}}},
+		{Sample: watchSample{Session: Session{PID: 20, State: "idle"}}},
+	}
+	frame := newWatchPanelFrame(rows, nil, 0, 2, false)
+	for _, active := range []uint32{0, 10} {
+		p, ok := watchNextAttentionTarget(frame, "here", active, 0)
+		if !ok || p.Row.Sample.PID != 20 {
+			t.Fatalf("active %d: expected session 20", active)
+		}
+	}
+	if _, ok := watchNextAttentionTarget(frame, "here", 20, 0); ok {
+		t.Fatal("selected an error session")
+	}
+}

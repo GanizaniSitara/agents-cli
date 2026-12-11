@@ -23,7 +23,7 @@ func watchRowMenu(parked, pinned bool) uintptr {
 		appendItem(watchRowPin, "Pin to top")
 	}
 	appendItem(watchRowRename, "Rename…")
-	appendItem(watchRowShelve, "Shelve…")
+	appendItem(watchRowShelve, "Shelve")
 	appendItem(watchRowCancelShelve, "Cancel pending shelving")
 	if !parked && !pinned {
 		appendItem(watchRowParkDesktop, "Park to Desktop 2")

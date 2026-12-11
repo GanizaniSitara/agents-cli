@@ -251,9 +251,6 @@ func shelfResolve(s watchSample) (shelfEntry, error) {
 	if err != nil {
 		return e, err
 	}
-	if !shelfIdle(s, p) {
-		return e, errors.New("Session must be idle with an empty input field and no background work")
-	}
 	e.Directory = shelfWorkingDirectory(s.AgentPID)
 	e.Exe = exePath(commandLine(s.AgentPID))
 	if e.Directory == "" || e.Exe == "" {
@@ -272,6 +269,32 @@ func shelfResolve(s watchSample) (shelfEntry, error) {
 	case "codex":
 		if s.Home == "" {
 			return e, errors.New("Codex account/profile is unknown")
+		}
+		id := firstNonEmpty(resumeThread(commandLine(s.AgentPID)), s.ThreadID, s.SessionID)
+		if id != "" && shelfUUID.FindString(id) == id {
+			e.Conversation = id
+			e.Args = []string{"resume", id}
+			e.Env = append(e.Env, "CODEX_HOME="+s.Home)
+			break
+		}
+		if !watchRenameComposerEmpty(s.Tool, p.Lines) {
+			if err := keyFor(s.PID, s.Tool, "escape"); err != nil {
+				return e, err
+			}
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) {
+				time.Sleep(100 * time.Millisecond)
+				p, err = peek(s.PID, 0)
+				if err != nil {
+					return e, err
+				}
+				if watchRenameComposerEmpty(s.Tool, p.Lines) {
+					break
+				}
+			}
+			if !watchRenameComposerEmpty(s.Tool, p.Lines) {
+				return e, errors.New("Could not identify the Codex conversation safely; session left open")
+			}
 		}
 		before := strings.Join(p.Lines, "\n")
 		if err = shelfSend(s, "/status"); err != nil {
@@ -370,9 +393,13 @@ func shelfClose(e shelfEntry) error {
 		return err
 	}
 	if !shelfIdle(s, p) {
-		return errors.New("Session became busy or has a draft; saved entry kept, window left open")
-	}
-	if err = shelfSend(s, "/exit"); err != nil {
+		if err = shelfSource(s); err != nil {
+			return err
+		}
+		if err = terminate(s.AgentPID); err != nil {
+			return err
+		}
+	} else if err = shelfSend(s, "/exit"); err != nil {
 		return err
 	}
 	until := time.Now().Add(5 * time.Second)
