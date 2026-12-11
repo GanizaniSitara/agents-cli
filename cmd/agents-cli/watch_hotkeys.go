@@ -130,12 +130,16 @@ func watchFirstRowTarget(frame watchPanelFrame, current string) (watchPanelPress
 	for i, row := range frame.Rows {
 		// Rows on other desktops are included: an explicit selection pulls
 		// their window onto the current desktop during activation.
-		if !row.Parked {
+		if row.nextSessionEligible(frame.IncludeErrors) {
 			p := frame.hit(20, 34+i*panelRowHeight(frame.Compact)+20)
 			return p, p.Kind == "row"
 		}
 	}
 	return watchPanelPress{}, false
+}
+
+func (row watchEntry) nextSessionEligible(includeErrors bool) bool {
+	return !row.Parked && (includeErrors || (row.Sample.State != "error" && row.Sample.Phase != "error"))
 }
 
 // Shared Terminal HWNDs are not session identities. Require an exact unique
@@ -236,10 +240,10 @@ func watchNextAttentionTarget(frame watchPanelFrame, current string, activePID u
 		s := row.Sample
 		// Other-desktop rows stay in the rotation: Ctrl+Win+Z pulls their
 		// window onto the current desktop when selected.
-		if row.Parked || s.PID == activePID || (activePID == 0 && foreground != 0 && s.HWND == foreground) {
+		if !row.nextSessionEligible(frame.IncludeErrors) || s.PID == activePID || (activePID == 0 && foreground != 0 && s.HWND == foreground) {
 			continue
 		}
-		if activePID != 0 && !(s.State == "idle" || s.State == "unknown" || s.State == "prompt" || s.State == "error" || s.PendingQuestions > 0 || s.Phase == "finished" || s.Phase == "waiting" || s.Phase == "question" || s.Phase == "review" || s.Phase == "blocked") {
+		if activePID != 0 && !(s.State == "error" || s.Phase == "error" || s.State == "idle" || s.State == "unknown" || s.State == "prompt" || s.PendingQuestions > 0 || s.Phase == "finished" || s.Phase == "waiting" || s.Phase == "question" || s.Phase == "review" || s.Phase == "blocked") {
 			continue
 		}
 		p := frame.hit(20, 34+i*panelRowHeight(frame.Compact)+20)
@@ -343,10 +347,14 @@ func (a *watchApp) activateWatchRowSelected(p watchPanelPress, releaseY int, the
 	row := p.Row
 	state := watchReadTarget(row.Sample)
 	problem := watchTargetProblem(row.Sample, state)
+	includeErrors := a.currentSettings().IncludeErrorSessions
 	a.mu.Lock()
 	current := a.tracker.entries[row.Sample.PID]
 	if problem == "" && (current == nil || !watchSameClickSession(row.Sample, current.Sample)) {
 		problem = "session-identity-changed"
+	}
+	if problem == "" && p.Trigger == "first-row-shortcut" && !current.nextSessionEligible(includeErrors) {
+		problem = "session-no-longer-eligible"
 	}
 	a.mu.Unlock()
 	if problem != "" {

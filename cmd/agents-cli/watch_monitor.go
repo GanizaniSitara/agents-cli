@@ -23,6 +23,7 @@ type watchMonitor struct {
 }
 
 type watchSettings struct {
+	IncludeErrorSessions  bool        `json:"include_error_sessions,omitempty"`
 	CompactMode           bool        `json:"compact_mode,omitempty"`
 	SuggestSessionNames   bool        `json:"suggest_session_names,omitempty"`
 	SelectionBlinkStyle   string      `json:"selection_blink_style,omitempty"`

@@ -29,7 +29,7 @@ agents-cli version
 Copy the same executable to any Windows PC; the watcher needs no installer,
 admin rights, scripts, task files, ringmaster, or provider credentials.
 
-Choose **Settings → Help** for the included single-page guide, or run
+Choose **Settings → General → Help** for the included single-page guide, or run
 `agents-cli help --open`. It covers the panel, shortcuts, parking, diagnostics,
 send audit and CLI basics. The page works offline and is embedded in the EXE.
 
@@ -139,8 +139,11 @@ Settings also has an independent **Next session** shortcut, defaulting to Ctrl+W
 Ctrl+Win+Z, Ctrl+Alt+Shift+Z, Ctrl+Alt+Z, or Off. It activates whichever session
 is first and unparked in the last displayed panel frame, including the scroll position;
 it never pins a PID or task. If an agent is already foreground, it advances through
-displayed idle or attention rows, wrapping around and skipping the active session,
-parked sessions and other desktops. With no other eligible row it does nothing.
+displayed idle or attention rows, wrapping around and skipping the active session
+and parked sessions. **Settings → Navigation → Skip sessions with errors** is
+enabled by default. Clear it to include error sessions in the rotation.
+Search Settings for **quota** or **credits** from any category to find the checkbox.
+With no other eligible row the shortcut does nothing.
 The same session identity guards apply. Its
 registration status is shown separately and a collision does not disable the
 numbered shortcuts. Windows reserves Win-key combinations, so Ctrl+Win+Z is
@@ -157,15 +160,13 @@ the foreground agent, including an exact unique Terminal tab caption, and refuse
 ambiguous tabs or unrelated apps. Park toggles parking; Rename opens the existing
 editor. Global registration does not detect every application-local shortcut.
 
-Right-click a session for **Park / Unpark**, **Shelve…**, or **Rename…**.
+Right-click a session for **Park / Unpark**, **Shelve**, or **Rename…**.
 Parking moves the row to the bottom and displays **PARKED** on dark grey;
 Ctrl+Win+Z skips it. Status changes do not clear parking;
 attention stays off until unparked. Parking lasts for the current watcher run; it does not
 stop or suspend the agent. Explicit numbered shortcuts and row clicks still work.
 
-**Shelve…** confirms before saving resume details and closing the session gracefully.
-A busy session offers **Shelve when idle**; the row says **shelving pending**.
-Cancel that request from the right-click menu or **Shelf** in the panel header.
+**Shelve** saves resume details and closes the session immediately, interrupting active work.
 Shelf survives watcher and Windows restarts. Search by name, agent or project,
 then **Resume** to reopen the same conversation, account and working folder on
 the current desktop without taking focus. Repeated Resume refuses
@@ -184,7 +185,7 @@ agents-cli shelve self
 ```
 
 `park` and `unpark` set the state explicitly; repeating them does not toggle it.
-`shelve` opens the same confirmation as the row menu. `self` uses the caller's
+`shelve` requests shelving directly, just like the row menu. `self` uses the caller's
 console identity or exact Codex thread ID, and refuses ambiguous matches.
 An explicit PID or unique label can replace `self`. Add `--check` to resolve the
 target without changing it or opening a dialog.
@@ -210,7 +211,7 @@ released. The bounded click log records shortcut receipt, release timeout,
 cancellation and activation separately; it records no typed input.
 
 To stop the background watcher, choose **Exit** from its tray right-click menu
-or from Settings. This removes the panel and tray icon and releases its global
+or the panel header. This removes the panel and tray icon and releases its global
 shortcuts; agent sessions keep running. **Hide** only hides the panel.
 
 The watcher reuses the CLI's state classifier. Two matching stopped samples,

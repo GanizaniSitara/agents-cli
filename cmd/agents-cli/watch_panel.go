@@ -60,8 +60,7 @@ func watchPanel(a *watchApp) error {
 	name := windows.StringToUTF16Ptr("AgentsCLIWatchPanel")
 	settings := a.currentSettings()
 	theme := loadWatchTheme(a.dir)
-	menu := false
-	helpLabel := "Help"
+	var prefs watchPreferences
 	autostart := watchAutostartResult{}
 	autostartBusy := true
 	autostartResults := make(chan watchAutostartResult, 1)
@@ -233,13 +232,7 @@ func watchPanel(a *watchApp) error {
 		if offset > maxOffset {
 			offset = maxOffset
 		}
-		if menu {
-			n = len(desktops) + 18
-		}
 		height := int32(34 + n*panelRowHeight(settings.CompactMode) + len(summaries)*28)
-		if menu {
-			height = int32(34 + n*watchSettingsRowHeight)
-		}
 		width := int32(360)
 		flags := uintptr(0x10)
 		if !settings.Hidden {
@@ -273,6 +266,100 @@ func watchPanel(a *watchApp) error {
 	fontHeight := int32(-15)
 	inputFont, _, _ := watchGDI.NewProc("CreateFontW").Call(uintptr(fontHeight), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Segoe UI"))))
 	defer watchGDI.NewProc("DeleteObject").Call(inputFont)
+	preferenceRows := func() []watchPreference {
+		var result []watchPreference
+		add := func(group, label, words, value string, change func()) {
+			result = append(result, watchPreference{group, label, words, value, change})
+		}
+		toggle := func(group, label, words string, flag *bool, inverse bool, after func()) {
+			value := "Off"
+			if *flag != inverse {
+				value = "On"
+			}
+			add(group, label, words, value, func() {
+				*flag = !*flag
+				if after != nil {
+					after()
+				}
+				a.persistSettings(settings)
+				resize()
+			})
+		}
+		toggle("Navigation", "Skip sessions with errors", "next session quota credits limit rotation", &settings.IncludeErrorSessions, true, nil)
+		toggle("Navigation", "Bring selected window forward", "foreground focus", &settings.DisableForeground, true, func() {
+			if settings.DisableForeground {
+				a.foregroundLift.release(watchLiftIdentity, watchSetLift)
+			}
+		})
+		toggle("Navigation", "Move pointer on shortcut", "mouse", &settings.MovePointerOnShortcut, false, nil)
+		for _, desktop := range desktops {
+			d := desktop
+			value := "Off"
+			if d.ID == currentDesktop {
+				add("Navigation", "Include "+d.Name, "desktop", "Current desktop", nil)
+				continue
+			}
+			if settings.includedDesktops()[d.ID] {
+				value = "On"
+			}
+			add("Navigation", "Include "+d.Name, "desktop", value, func() { settings.toggleDesktop(d.ID); a.persistSettings(settings); resize() })
+		}
+		binding := func(label, value, problem string, change func()) {
+			if problem != "" {
+				value += " (" + problem + ")"
+			}
+			add("Shortcuts", label, "hotkey binding keyboard", value, func() { change(); a.persistSettings(settings); resize() })
+		}
+		binding("Numbered rows", watchShortcutChoice(settings.Shortcuts), shortcutProblem, func() { settings.Shortcuts = watchNextShortcut(settings.Shortcuts); applyShortcuts() })
+		binding("Next session", watchFirstRowChoice(settings.FirstRowShortcut), firstRowProblem, func() {
+			settings.FirstRowShortcut = watchNextFirstRowShortcut(settings.FirstRowShortcut)
+			applyFirstRowShortcut()
+		})
+		binding("Park active session", watchActionShortcutChoice(settings.ParkShortcut, "P"), parkProblem, func() {
+			settings.ParkShortcut = watchNextActionShortcut(settings.ParkShortcut, "P")
+			applyParkShortcut()
+		})
+		binding("Rename active session", watchActionShortcutChoice(settings.RenameShortcut, "R"), renameProblem, func() {
+			settings.RenameShortcut = watchNextActionShortcut(settings.RenameShortcut, "R")
+			applyRenameShortcut()
+		})
+		toggle("Appearance", "Compact rows", "density compact mode", &settings.CompactMode, false, nil)
+		toggle("Appearance", "Blink selected window", "pulse selection", &settings.DisableSelectionBlink, true, watchCancelPulse)
+		add("Appearance", "Blink area", "pulse selection", watchPulseStyle(settings.SelectionBlinkStyle), func() {
+			settings.SelectionBlinkStyle = watchNextPulseStyle(settings.SelectionBlinkStyle)
+			watchCancelPulse()
+			a.persistSettings(settings)
+		})
+		add("Appearance", "Reset panel location", "monitor placement position", "Reset", func() { settings.Position = nil; a.persistSettings(settings); resize() })
+		toggle("General", "Suggest session names", "naming", &settings.SuggestSessionNames, false, nil)
+		toggle("General", "Interrupt policy block once", "ctrl+c", &settings.InterruptPolicyBlock, false, nil)
+		startup := "Off"
+		if autostart.Enabled {
+			startup = "On"
+		}
+		if autostartBusy {
+			startup = "Checking…"
+		} else if autostart.Error != "" {
+			startup = autostart.Error
+		}
+		add("General", "Start with Windows", "startup autostart", startup, func() {
+			if autostartBusy {
+				return
+			}
+			autostartBusy = true
+			mode := "enable"
+			if autostart.Enabled {
+				mode = "disable"
+			}
+			go func() { autostartResults <- watchAutostartQuery(a.dir, mode) }()
+		})
+		add("General", "Help", "guide", "Open", func() {
+			if err := openWatchHelp(); err != nil {
+				watchUser.NewProc("MessageBoxW").Call(hwnd, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(err.Error()))), uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Watcher help"))), 0x10)
+			}
+		})
+		return result
+	}
 	proc := syscall.NewCallback(func(window uintptr, msg uint32, wp, lp uintptr) uintptr {
 		leave := a.ui.enter(fmt.Sprintf("message.%x", msg))
 		defer leave()
@@ -321,12 +408,15 @@ func watchPanel(a *watchApp) error {
 			}
 			return 0
 		case 0x312: // WM_HOTKEY: same targets and identity checks as explicit clicks
+			if prefs.visible {
+				return 0
+			}
 			if wp == watchParkHotkey || wp == watchRenameHotkey {
 				choice, key, problem, trigger := settings.ParkShortcut, "P", parkProblem, "park-shortcut"
 				if wp == watchRenameHotkey {
 					choice, key, problem, trigger = settings.RenameShortcut, "R", renameProblem, "rename-shortcut"
 				}
-				if row, ok := foregroundTarget(); ok && !menu && !pressed.Active && !dragging && problem == "" && watchActionShortcutChoice(choice, key) != "Off" {
+				if row, ok := foregroundTarget(); ok && !prefs.visible && !pressed.Active && !dragging && problem == "" && watchActionShortcutChoice(choice, key) != "Off" {
 					pendingShortcut = watchPanelPress{Active: true, Kind: "row", Row: row, Time: time.Now(), Trigger: trigger, RowIndex: -1}
 					pendingFirstRow = false
 					watchUser.NewProc("SetTimer").Call(window, 3, 25, 0)
@@ -406,6 +496,7 @@ func watchPanel(a *watchApp) error {
 			select {
 			case result := <-autostartResults:
 				autostart, autostartBusy = result, false
+				prefs.refresh()
 				watchUser.NewProc("InvalidateRect").Call(window, 0, 1)
 			default:
 			}
@@ -428,9 +519,9 @@ func watchPanel(a *watchApp) error {
 				}
 				a.mu.Lock()
 				entry := a.tracker.entries[p.Row.Sample.PID]
-				eligible := entry != nil && (!pendingFirstRow || !entry.Parked)
+				eligible := entry != nil && (!pendingFirstRow || entry.nextSessionEligible(settings.IncludeErrorSessions))
 				a.mu.Unlock()
-				if eligible && !menu && !pressed.Active && !dragging {
+				if eligible && !prefs.visible && !pressed.Active && !dragging {
 					if p.Trigger == "park-shortcut" || p.Trigger == "rename-shortcut" {
 						active, ok := foregroundTarget()
 						if !ok || !watchSameClickSession(active.Sample, p.Row.Sample) || watchTargetProblem(p.Row.Sample, watchReadTarget(p.Row.Sample)) != "" {
@@ -527,11 +618,8 @@ func watchPanel(a *watchApp) error {
 				offset = 0
 			}
 			if !settings.Hidden && !pressed.Active && !dragging {
-				frame := newWatchPanelFrame(rows, summaries, offset, capacity, menu)
-				key := fmt.Sprintf("%t|%d|%d|%s|%v", menu, len(frame.Rows), len(desktops), currentDesktop, summaries)
-				if menu {
-					key = fmt.Sprint("settings|", desktops, "|", currentDesktop)
-				}
+				frame := newWatchPanelFrame(rows, summaries, offset, capacity, false)
+				key := fmt.Sprintf("%d|%d|%s|%v", len(frame.Rows), len(desktops), currentDesktop, summaries)
 				a.mu.Lock()
 				header := fmt.Sprintf("%d|%d|%s", stoppedCount, unknownCount, a.problemCode)
 				a.mu.Unlock()
@@ -539,7 +627,7 @@ func watchPanel(a *watchApp) error {
 				if key != lastRender {
 					lastRender = key
 					resize()
-					frame = newWatchPanelFrame(rows, summaries, offset, capacity, menu)
+					frame = newWatchPanelFrame(rows, summaries, offset, capacity, false)
 					lastRowKeys = nil
 				}
 				dirty := func(r watchRect) { watchUser.NewProc("InvalidateRect").Call(window, uintptr(unsafe.Pointer(&r)), 0) }
@@ -547,7 +635,7 @@ func watchPanel(a *watchApp) error {
 					dirty(watchRect{0, 0, 194, 34})
 					lastHeader = header
 				}
-				if !menu {
+				{
 					if len(lastRowKeys) != len(frame.Rows) {
 						lastRowKeys = make([]string, len(frame.Rows))
 					}
@@ -631,7 +719,7 @@ func watchPanel(a *watchApp) error {
 			return 0
 		case 0x201: // WM_LBUTTONDOWN: select the last fully painted target
 			x, y := int32(int16(lp)), int32(int16(lp>>16))
-			if x >= 0 && x < 190 && y >= 0 && y < 34 {
+			if x >= 0 && x < 130 && y >= 0 && y < 34 {
 				dragging = true
 				dragOffset = watchPoint{x, y}
 				watchUser.NewProc("SetCapture").Call(window)
@@ -701,6 +789,10 @@ func watchPanel(a *watchApp) error {
 					watchUser.NewProc("ShowWindow").Call(window, 0)
 					return 0
 				}
+				if x >= 130 && x < 168 {
+					watchRequestExit(window)
+					return 0
+				}
 				if x >= 168 && x < 245 {
 					select {
 					case shelfRequests <- struct{ action, input string }{"ui", ""}:
@@ -709,110 +801,15 @@ func watchPanel(a *watchApp) error {
 					return 0
 				}
 				if x >= 245 {
-					menu = !menu
-					if menu && !autostartBusy {
+					if !autostartBusy {
 						autostartBusy = true
 						go func() { autostartResults <- watchAutostartQuery(a.dir, "status") }()
 					}
 					theme = loadWatchTheme(a.dir)
 					monitors = watchMonitors()
 					desktops = a.desktopList()
+					prefs.open(window, preferenceRows)
 				}
-				resize()
-				return 0
-			}
-			if p.Kind == "menu" {
-				i := (y - 34) / watchSettingsRowHeight
-				if i >= 0 && i < len(desktops) {
-					if desktops[i].ID == currentDesktop {
-						return 0
-					}
-					settings.toggleDesktop(desktops[i].ID)
-					a.persistSettings(settings)
-					resize()
-					return 0
-				} else if i == len(desktops)+4 || i == len(desktops)+5 {
-					if i == len(desktops)+4 {
-						settings.ParkShortcut = watchNextActionShortcut(settings.ParkShortcut, "P")
-						applyParkShortcut()
-					} else {
-						settings.RenameShortcut = watchNextActionShortcut(settings.RenameShortcut, "R")
-						applyRenameShortcut()
-					}
-					a.persistSettings(settings)
-					resize()
-					return 0
-				} else if i >= len(desktops)+6 && i <= len(desktops)+9 {
-					switch i - len(desktops) {
-					case 6:
-						settings.DisableSelectionBlink = !settings.DisableSelectionBlink
-						watchCancelPulse()
-					case 7:
-						settings.DisableForeground = !settings.DisableForeground
-						if settings.DisableForeground {
-							a.foregroundLift.release(watchLiftIdentity, watchSetLift)
-						}
-					case 8:
-						settings.MovePointerOnShortcut = !settings.MovePointerOnShortcut
-					case 9:
-						settings.InterruptPolicyBlock = !settings.InterruptPolicyBlock
-					}
-					a.persistSettings(settings)
-					resize()
-					return 0
-				} else if i == len(desktops)+10 {
-					settings.SelectionBlinkStyle = watchNextPulseStyle(settings.SelectionBlinkStyle)
-					watchCancelPulse()
-					a.persistSettings(settings)
-					resize()
-					return 0
-				} else if i == len(desktops)+11 {
-					settings.SuggestSessionNames = !settings.SuggestSessionNames
-					a.persistSettings(settings)
-					return 0
-				} else if i == len(desktops)+12 {
-					if !autostartBusy {
-						autostartBusy = true
-						mode := "enable"
-						if autostart.Enabled {
-							mode = "disable"
-						}
-						go func() { autostartResults <- watchAutostartQuery(a.dir, mode) }()
-					}
-					return 0
-				} else if i == len(desktops)+13 {
-					settings.CompactMode = !settings.CompactMode
-					a.persistSettings(settings)
-					resize()
-					return 0
-				} else if i == len(desktops)+14 {
-					helpLabel = "Help"
-					if err := openWatchHelp(); err != nil {
-						helpLabel = "Help (could not open)"
-					}
-					return 0
-				} else if i == len(desktops)+15 {
-					watchRequestExit(window)
-					return 0
-				} else if i == len(desktops)+16 {
-					settings.Position = nil
-					a.persistSettings(settings)
-				} else if i == len(desktops) {
-					settings.Shortcuts = watchNextShortcut(settings.Shortcuts)
-					applyShortcuts()
-					a.persistSettings(settings)
-					resize()
-					return 0
-				} else if i == len(desktops)+2 {
-					settings.FirstRowShortcut = watchNextFirstRowShortcut(settings.FirstRowShortcut)
-					applyFirstRowShortcut()
-					a.persistSettings(settings)
-					resize()
-					return 0
-				} else if i == len(desktops)+1 || i == len(desktops)+3 {
-					return 0
-				}
-				menu = false
 				resize()
 				return 0
 			}
@@ -911,7 +908,7 @@ func watchPanel(a *watchApp) error {
 			watchUser.NewProc("FillRect").Call(dc, uintptr(unsafe.Pointer(&ps.Rect)), brush)
 			frame := painted
 			if !pressed.Active && !popupOpen {
-				frame = newWatchPanelFrame(rows, summaries, offset, capacity, menu)
+				frame = newWatchPanelFrame(rows, summaries, offset, capacity, false)
 				frame.Compact = settings.CompactMode
 				for i := range frame.Rows {
 					if !settings.SuggestSessionNames || frame.Rows[i].Parked {
@@ -946,110 +943,14 @@ func watchPanel(a *watchApp) error {
 			if desktopProblem != "" {
 				header = desktopProblem
 			}
-			watchText(dc, header, 12, 8, 166, 30)
+			watchText(dc, header, 12, 8, 128, 30)
+			watchText(dc, "Exit", 132, 8, 166, 30)
 			watchText(dc, "Shelf", 170, 8, 211, 30)
 			watchShelfBadge(dc, a.shelfCount.Load())
 			watchGDI.NewProc("SetTextColor").Call(dc, 0xf2f0ed)
-			settingsLabel := "Settings"
-			if frame.Menu {
-				settingsLabel = "Back"
-			}
-			watchText(dc, settingsLabel, 249, 8, 312, 30)
+			watchText(dc, "Settings", 249, 8, 312, 30)
 			watchText(dc, "Hide", 324, 8, 358, 30)
-			if frame.Menu {
-				for i, d := range desktops {
-					prefix := "[ ] "
-					if settings.includedDesktops()[d.ID] {
-						prefix = "[x] "
-					}
-					top := int32(34 + i*watchSettingsRowHeight)
-					label := prefix + "Include " + d.Name
-					if d.ID == currentDesktop {
-						label = d.Name + " (current)"
-					}
-					watchText(dc, label, 12, top+8, 350, top+35)
-				}
-				top := int32(34 + len(desktops)*watchSettingsRowHeight)
-				watchText(dc, "Shortcuts: "+watchShortcutChoice(settings.Shortcuts)+"  [change]", 12, top+8, 350, top+35)
-				top += watchSettingsRowHeight
-				hint := "1-9, 0: shown rows | app shortcuts may clash"
-				if shortcutProblem != "" {
-					hint = shortcutProblem
-				}
-				watchText(dc, hint, 12, top+8, 350, top+35)
-				top += watchSettingsRowHeight
-				watchText(dc, "Next session: "+watchFirstRowChoice(settings.FirstRowShortcut)+"  [change]", 12, top+8, 350, top+35)
-				top += watchSettingsRowHeight
-				firstRowStatus := "Off | independent of numbered shortcuts"
-				if watchFirstRowChoice(settings.FirstRowShortcut) != "Off" {
-					firstRowStatus = "Registered: " + watchFirstRowChoice(settings.FirstRowShortcut)
-				}
-				if firstRowProblem != "" {
-					firstRowStatus = firstRowProblem
-				}
-				watchText(dc, firstRowStatus, 12, top+8, 350, top+35)
-				for _, action := range []struct{ label, choice, key, problem string }{
-					{"Park active", settings.ParkShortcut, "P", parkProblem},
-					{"Rename active", settings.RenameShortcut, "R", renameProblem},
-				} {
-					top += watchSettingsRowHeight
-					label := action.label + ": " + watchActionShortcutChoice(action.choice, action.key) + " [change]"
-					if action.problem != "" {
-						label = action.label + ": " + action.problem
-					}
-					watchText(dc, label, 12, top+8, 350, top+35)
-				}
-				for _, option := range []struct {
-					label    string
-					disabled bool
-				}{
-					{"Blink selected window", settings.DisableSelectionBlink},
-					{"Bring selected window forward", settings.DisableForeground},
-					{"Move pointer on shortcut", !settings.MovePointerOnShortcut},
-					{"Interrupt policy block once (Ctrl+C)", !settings.InterruptPolicyBlock},
-				} {
-					top += watchSettingsRowHeight
-					prefix := "[x] "
-					if option.disabled {
-						prefix = "[ ] "
-					}
-					watchText(dc, prefix+option.label, 12, top+8, 350, top+35)
-				}
-				top += watchSettingsRowHeight
-				watchText(dc, "Blink area: "+watchPulseStyle(settings.SelectionBlinkStyle)+"  [change]", 12, top+8, 350, top+35)
-				top += watchSettingsRowHeight
-				nameToggle := "[ ] Suggest session names"
-				if settings.SuggestSessionNames {
-					nameToggle = "[x] Suggest session names"
-				}
-				watchText(dc, nameToggle, 12, top+8, 350, top+35)
-				top += watchSettingsRowHeight
-				startupLabel := "[ ] Start with Windows"
-				if autostart.Enabled {
-					startupLabel = "[x] Start with Windows"
-				}
-				if autostartBusy {
-					startupLabel += " (checking...)"
-				}
-				if autostart.Error != "" {
-					startupLabel = "Startup error: " + autostart.Error
-				}
-				watchText(dc, startupLabel, 12, top+8, 350, top+35)
-				top += watchSettingsRowHeight
-				compactLabel := "[ ] Compact mode"
-				if settings.CompactMode {
-					compactLabel = "[x] Compact mode"
-				}
-				watchText(dc, compactLabel, 12, top+8, 350, top+35)
-				top += watchSettingsRowHeight
-				watchText(dc, helpLabel, 12, top+8, 350, top+35)
-				top += watchSettingsRowHeight
-				watchText(dc, "Exit", 12, top+8, 350, top+35)
-				top += watchSettingsRowHeight
-				watchText(dc, "Reset location", 12, top+8, 350, top+35)
-				top += watchSettingsRowHeight
-				watchText(dc, "Done", 12, top+8, 350, top+35)
-			} else {
+			{
 				for i, row := range frame.Rows {
 					top := int32(34 + i*panelRowHeight(settings.CompactMode))
 					age := time.Since(row.Changed)
@@ -1151,6 +1052,7 @@ func watchPanel(a *watchApp) error {
 			}
 			watchUser.NewProc("EndPaint").Call(window, uintptr(unsafe.Pointer(&ps)))
 			if dc != 0 {
+				frame.IncludeErrors = settings.IncludeErrorSessions
 				painted = frame
 			}
 			return 0
@@ -1235,6 +1137,9 @@ func watchPanel(a *watchApp) error {
 		}
 		if r == 0 {
 			break
+		}
+		if prefs.handlesMessage(&msg) {
+			continue
 		}
 		watchUser.NewProc("TranslateMessage").Call(uintptr(unsafe.Pointer(&msg)))
 		watchUser.NewProc("DispatchMessageW").Call(uintptr(unsafe.Pointer(&msg)))

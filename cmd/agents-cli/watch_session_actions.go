@@ -182,7 +182,7 @@ func cmdSessionAction(action string, args []string) error {
 		if err != nil {
 			return err
 		}
-		emit(map[string]any{"review_opened": true, "pid": sample.PID})
+		emit(map[string]any{"shelving_requested": true, "pid": sample.PID})
 		return nil
 	}
 	window := watchShelfOwner()

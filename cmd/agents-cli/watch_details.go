@@ -148,6 +148,31 @@ func watchPhase(tool string, lines []string, state string) (string, string) {
 		return "error", "usage limit / quota"
 	}
 	if tool == "codex" {
+		// A Codex quota banner can wrap across console rows. Inspect the
+		// final paragraph above the composer so an older banner stays history.
+		tail := trimBlankTail(lines)
+		for i := len(tail) - 1; i >= 0; i-- {
+			if !strings.HasPrefix(strings.TrimSpace(tail[i]), "›") {
+				continue
+			}
+			j := i - 1
+			for j >= 0 && (strings.TrimSpace(tail[j]) == "" || strings.HasPrefix(strings.TrimSpace(tail[j]), "───")) {
+				j--
+			}
+			for ; j >= 0; j-- {
+				line := strings.TrimSpace(tail[j])
+				if line == "" || strings.HasPrefix(line, "›") || strings.HasPrefix(line, "•") {
+					break
+				}
+				if strings.HasPrefix(line, "■") {
+					if quotaAlert.MatchString(strings.TrimSpace(strings.TrimPrefix(line, "■"))) {
+						return "error", "usage limit / quota"
+					}
+					break
+				}
+			}
+			break
+		}
 		if count, working := codexQueuedQuestions(lines); count > 0 {
 			if working {
 				return "waiting", "question to answer; still working"
