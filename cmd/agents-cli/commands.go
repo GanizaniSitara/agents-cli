@@ -36,7 +36,7 @@ func cmdLs(args []string) error {
 }
 
 func lookup(ref string) (*Session, procMap, error) {
-	sessions, procs, err := discover(discoverOpts{includeDead: true})
+	sessions, procs, err := discover(discoverOpts{})
 	if err != nil {
 		return nil, nil, err
 	}

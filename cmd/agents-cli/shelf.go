@@ -45,7 +45,7 @@ type shelfEntry struct {
 func shelfPath(dir string) string { return filepath.Join(dir, "shelf.json") }
 
 func (a *watchApp) refreshShelfPending() {
-	entries, err := shelfRead(a.dir)
+	entries, err := shelfReconciled(a.dir)
 	if err != nil {
 		return
 	}
@@ -83,6 +83,79 @@ func shelfRead(dir string) ([]shelfEntry, error) {
 		return nil, fmt.Errorf("Shelf is unreadable; no entries changed: %w", err)
 	}
 	return entries, nil
+}
+
+type shelfLiveKey struct{ tool, profile, conversation string }
+type shelfLiveProcess struct {
+	pid     uint32
+	started string
+}
+
+func shelfIdentity(tool, profile, conversation string) shelfLiveKey {
+	return shelfLiveKey{tool, profileKey(profile), strings.ToLower(conversation)}
+}
+
+func reconcileShelved(entries []shelfEntry, live map[shelfLiveKey]shelfLiveProcess) bool {
+	changed := false
+	for i := range entries {
+		e := &entries[i]
+		if e.State != "shelved" || e.Conversation == "" {
+			continue
+		}
+		for _, setting := range e.Env {
+			key, profile, ok := strings.Cut(setting, "=")
+			if !ok || !(e.Tool == "codex" && key == "CODEX_HOME" || e.Tool == "claude" && key == "CLAUDE_CONFIG_DIR") {
+				continue
+			}
+			if p, ok := live[shelfIdentity(e.Tool, profile, e.Conversation)]; ok && shelfAlive(p.pid, p.started) {
+				e.State, e.ResumedPID, e.ResumedStart, e.Problem = "resumed", p.pid, p.started, ""
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+func shelfReconciled(dir string) ([]shelfEntry, error) {
+	entries, err := shelfRead(dir)
+	if err != nil || !slices.ContainsFunc(entries, func(e shelfEntry) bool { return e.State == "shelved" }) {
+		return entries, err
+	}
+	sessions, _, err := discover(discoverOpts{})
+	if err != nil {
+		return nil, err
+	}
+	live := make(map[shelfLiveKey]shelfLiveProcess)
+	for _, s := range sessions {
+		if s.AgentPID == 0 || !s.Alive {
+			continue
+		}
+		var profile, conversation string
+		switch s.Tool {
+		case "codex":
+			profile = s.Home
+			conversation = firstNonEmpty(resumeThread(commandLine(s.AgentPID)), s.ThreadID, s.SessionID)
+		case "claude":
+			base, record, err := claudeSessionRecord(watchSample{Session: s})
+			if err != nil {
+				continue
+			}
+			profile, conversation = base, record.SessionID
+		default:
+			continue
+		}
+		if profile != "" && conversation != "" {
+			live[shelfIdentity(s.Tool, profile, conversation)] = shelfLiveProcess{s.PID, startTime(s.PID).Format(time.RFC3339Nano)}
+		}
+	}
+	if reconcileShelved(entries, live) {
+		err = shelfUpdate(dir, func(current *[]shelfEntry) error {
+			reconcileShelved(*current, live)
+			entries = *current
+			return nil
+		})
+	}
+	return entries, err
 }
 
 // All writers, including pending requests and resume, serialize across processes.
@@ -701,7 +774,7 @@ func shelfStartConsole(exe string, args []string, dir string, env []string) (uin
 }
 
 func cmdShelf(args []string) error {
-	p, err := parseArgs(args)
+	p, err := parseArgs(args, "all")
 	if err != nil {
 		return err
 	}
@@ -714,9 +787,12 @@ func cmdShelf(args []string) error {
 	}
 	switch p.pos[0] {
 	case "list":
-		entries, err := shelfRead(dir)
+		entries, err := shelfReconciled(dir)
 		if err != nil {
 			return err
+		}
+		if !p.boolean("all") {
+			entries = watchShelfVisible(entries, "")
 		}
 		emit(entries)
 		return nil
@@ -726,8 +802,11 @@ func cmdShelf(args []string) error {
 		if len(p.pos) != 2 {
 			return errors.New("Use shelf resume ID")
 		}
+		if _, err := shelfReconciled(dir); err != nil {
+			return err
+		}
 		return shelfResumeAndPresent(dir, p.pos[1])
-	case "remove":
+	case "remove", "clear":
 		if len(p.pos) != 2 {
 			return errors.New("Use shelf remove ID")
 		}

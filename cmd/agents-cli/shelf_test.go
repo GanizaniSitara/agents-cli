@@ -232,7 +232,7 @@ func TestShelfNativeSearchAndCloseWithoutFocusChange(t *testing.T) {
 func TestShelfRemoveOnlySelectedEntry(t *testing.T) {
 	dir := t.TempDir()
 	err := shelfUpdate(dir, func(entries *[]shelfEntry) error {
-		*entries = []shelfEntry{{ID: "saved", State: "resumed"}, {ID: "busy", State: "preparing"}}
+		*entries = []shelfEntry{{ID: "saved", State: "window-open"}, {ID: "busy", State: "preparing"}}
 		return nil
 	})
 	if err != nil {
@@ -241,7 +241,7 @@ func TestShelfRemoveOnlySelectedEntry(t *testing.T) {
 	if err := cmdShelf([]string{"remove", "busy", "--state-dir", dir}); err == nil {
 		t.Fatal("removed entry during shelving")
 	}
-	if err := cmdShelf([]string{"remove", "saved", "--state-dir", dir}); err != nil {
+	if err := cmdShelf([]string{"clear", "saved", "--state-dir", dir}); err != nil {
 		t.Fatal(err)
 	}
 	entries, err := shelfRead(dir)
@@ -256,5 +256,23 @@ func TestShelfSendAcceptsOnlyShelfCommands(t *testing.T) {
 		if err := cmdShelfSend(args); err == nil || !strings.HasPrefix(err.Error(), "usage:") {
 			t.Fatalf("%q accepted: %v", args, err)
 		}
+	}
+}
+func TestShelfManualResumeAndHistory(t *testing.T) {
+	pid := uint32(os.Getpid())
+	live := map[shelfLiveKey]shelfLiveProcess{shelfIdentity("codex", "B", "thread"): {pid, startTime(pid).Format(time.RFC3339Nano)}}
+	entries := []shelfEntry{
+		{Tool: "codex", Conversation: "thread", State: "shelved", Env: []string{"CODEX_HOME=B"}},
+		{Tool: "codex", Conversation: "thread", State: "shelved", Env: []string{"CODEX_HOME=A"}},
+		{State: "window-open"}, {State: "cancelled"}, {State: "pending"},
+	}
+	if !reconcileShelved(entries, live) || entries[0].ResumedPID != pid || entries[0].State != "resumed" || reconcileShelved(entries, live) {
+		t.Fatalf("manual resume was not recorded exactly once: %+v", entries[0])
+	}
+	if rows := watchShelfVisible(entries, ""); len(rows) != 1 || rows[0].Env[0] != "CODEX_HOME=A" {
+		t.Fatalf("wrong default shelf: %+v", rows)
+	}
+	if len(shelfRows(entries, "", true)) != len(entries) {
+		t.Fatal("history lost a record")
 	}
 }
