@@ -104,10 +104,14 @@ func watchShelfHelper(ctx context.Context, dir, action, input string) error {
 }
 
 func watchShelfVisible(entries []shelfEntry, filter string) []shelfEntry {
-	var rows []shelfEntry
+	return shelfRows(entries, filter, false)
+}
+
+func shelfRows(entries []shelfEntry, filter string, all bool) []shelfEntry {
+	rows := make([]shelfEntry, 0)
 	filter = strings.ToLower(strings.TrimSpace(filter))
 	for _, e := range entries {
-		if e.State == "completed" || e.State == "cancelled" {
+		if !all && e.State != "shelved" {
 			continue
 		}
 		if filter == "" || strings.Contains(strings.ToLower(e.Name+" "+e.Tool+" "+e.Directory), filter) {
@@ -131,6 +135,7 @@ func watchShelfDialog(dir string, show bool) error {
 	var lastShelfSize int64
 	var resume, remove, cancelPending, closeButton uintptr
 	busy := false
+	showAll := false
 	resuming := false
 	result := make(chan error, 1)
 	setText := func(h uintptr, text string) {
@@ -155,7 +160,7 @@ func watchShelfDialog(dir string, show bool) error {
 			lastShelfTime = info.ModTime()
 			lastShelfSize = info.Size()
 		}
-		rows = watchShelfVisible(entries, windows.UTF16ToString(filter[:]))
+		rows = shelfRows(entries, windows.UTF16ToString(filter[:]), showAll)
 		watchUser.NewProc("SendMessageW").Call(list, 0x184, 0, 0) // LB_RESETCONTENT
 		for _, e := range rows {
 			text := fmt.Sprintf("%s  |  %s  |  %s  |  %s", e.Name, e.Tool, e.State, e.Saved.Local().Format("02 Jan 15:04"))
@@ -189,6 +194,11 @@ func watchShelfDialog(dir string, show bool) error {
 			}
 		case 0x111:
 			id := wp & 0xffff
+			if id == 12 && wp>>16 == 0 {
+				showAll = !showAll
+				refresh()
+				return 0
+			}
 			if id == 11 && wp>>16 == 2 { // LBN_DBLCLK
 				id = 1
 			}
@@ -295,7 +305,8 @@ func watchShelfDialog(dir string, show bool) error {
 		return h
 	}
 	create("STATIC", "Search name, agent or project:", 0, 12, 10, 480, 20, 0)
-	edit = create("EDIT", "", 0x00810080, 12, 32, 480, 26, 10)
+	edit = create("EDIT", "", 0x00810080, 12, 32, 380, 26, 10)
+	create("BUTTON", "Show all", 0x10003, 400, 32, 92, 26, 12)
 	list = create("LISTBOX", "", 0x00a10001, 12, 66, 480, 164, 11)
 	status = create("STATIC", "Select a saved session to resume. Pending shelving can be cancelled.", 0, 12, 234, 480, 40, 0)
 	resume = create("BUTTON", "Resume", 0x10001, 172, 278, 100, 28, 1)
