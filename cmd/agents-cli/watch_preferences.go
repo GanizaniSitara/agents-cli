@@ -198,7 +198,7 @@ func (p *watchPreferences) prepare(owner uintptr, rows func() []watchPreference)
 		if anchor.X+width > area.Right {
 			anchor.X = panel.Left - width - 8
 		}
-		pos := watchPanelPosition(area, width, height, &anchor)
+		pos := watchDialogPosition(area, width, height, &anchor)
 		p.window, _, _ = watchUser.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(prefText("Watcher Settings"))), 0x00c80000, uintptr(pos.X), uintptr(pos.Y), 680, 410, owner, 0, instance, 0)
 		if p.window == 0 {
 			return

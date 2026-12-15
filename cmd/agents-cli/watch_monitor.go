@@ -53,6 +53,13 @@ func watchPositionMonitor(monitors []watchMonitor, settings watchSettings) watch
 }
 
 func watchPanelPosition(area watchRect, width, height int32, saved *watchPoint) watchPoint {
+	if saved != nil {
+		height = min(height, 34) // Keep the draggable header above the taskbar.
+	}
+	return watchDialogPosition(area, width, height, saved)
+}
+
+func watchDialogPosition(area watchRect, width, height int32, saved *watchPoint) watchPoint {
 	p := watchPoint{area.Right - width - 12, area.Bottom - height - 12}
 	if saved != nil {
 		p = *saved
