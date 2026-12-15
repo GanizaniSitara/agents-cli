@@ -144,6 +144,9 @@ func watchRowActivity(s watchSample) string {
 // Bare idle is deliberately distinct from an explicit completion. Each TUI
 // can also use its empty composer after asking a natural-language question.
 func watchPhase(tool string, lines []string, state string) (string, string) {
+	if state == "ended" {
+		return "ended", "ENDED"
+	}
 	if tool == "agy" && state == "error" {
 		return "error", "usage limit / quota"
 	}

@@ -536,7 +536,9 @@ func watchWorker(afterPID, cooldownPID uint32, dir string) error {
 				sample.Phase, sample.Reason, sample.Agents = previous.sample.Phase, previous.sample.Reason, previous.sample.Agents
 			} else {
 				sample.Phase, sample.Reason = watchPhase(s.Tool, r.Lines, s.State)
-				sample.Agents = watchAgentDetails(s.Tool, r.Lines)
+				if s.State != "ended" {
+					sample.Agents = watchAgentDetails(s.Tool, r.Lines)
+				}
 			}
 			if sample.Phase == "error" || sample.Phase == "blocked" {
 				sample.State = "error"
@@ -738,6 +740,9 @@ func (a *watchApp) readWorker() (result error) {
 			}
 			timer.Reset(watchHeartbeatTimeout)
 			for i := range batch.Samples {
+				if batch.Samples[i].State == "ended" {
+					continue
+				}
 				if counts, ok := a.agentRecords.counts(batch.Samples[i].Session); ok {
 					batch.Samples[i].Agents = counts
 				}
