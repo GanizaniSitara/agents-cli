@@ -34,8 +34,22 @@ func subscriptionFileTail(path string, limit int64) []byte {
 
 func resumeThread(cmd string) string {
 	args, err := windows.DecomposeCommandLine(cmd)
-	if err == nil && len(args) >= 3 && args[1] == "resume" && subscriptionUUID.MatchString(args[2]) {
-		return args[2]
+	if err != nil {
+		return ""
+	}
+	for i := 1; i < len(args); i++ {
+		switch args[i] {
+		case "--no-daemon", "--dangerously-bypass-approvals-and-sandbox", "--no-alt-screen":
+		case "-m", "--model", "-c", "--config", "-s", "--sandbox", "-a", "--ask-for-approval", "-p", "--profile", "-C", "--cd":
+			i++ // An option value is never a subcommand.
+		case "resume":
+			if i+1 < len(args) && subscriptionUUID.MatchString(args[i+1]) {
+				return args[i+1]
+			}
+			return ""
+		default:
+			return ""
+		}
 	}
 	return ""
 }

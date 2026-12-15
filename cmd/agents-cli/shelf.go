@@ -247,10 +247,6 @@ func shelfResolve(s watchSample) (shelfEntry, error) {
 	if err := shelfSource(s); err != nil {
 		return e, err
 	}
-	p, err := peek(s.PID, 0)
-	if err != nil {
-		return e, err
-	}
 	e.Directory = shelfWorkingDirectory(s.AgentPID)
 	e.Exe = exePath(commandLine(s.AgentPID))
 	if e.Directory == "" || e.Exe == "" {
@@ -276,6 +272,10 @@ func shelfResolve(s watchSample) (shelfEntry, error) {
 			e.Args = []string{"resume", id}
 			e.Env = append(e.Env, "CODEX_HOME="+s.Home)
 			break
+		}
+		p, err := peek(s.PID, 0)
+		if err != nil {
+			return e, err
 		}
 		if !watchRenameComposerEmpty(s.Tool, p.Lines) {
 			if err := keyFor(s.PID, s.Tool, "escape"); err != nil {
@@ -388,26 +388,34 @@ func shelfClose(e shelfEntry) error {
 	if err := shelfSource(s); err != nil {
 		return err
 	}
-	p, err := peek(s.PID, 0)
+	// Pin the verified agent process across the graceful-exit attempt.
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_TERMINATE, false, s.AgentPID)
 	if err != nil {
 		return err
 	}
-	if !shelfIdle(s, p) {
-		if err = shelfSource(s); err != nil {
-			return err
-		}
-		if err = terminate(s.AgentPID); err != nil {
-			return err
-		}
-	} else if err = shelfSend(s, "/exit"); err != nil {
+	defer windows.CloseHandle(h)
+	if err := shelfSource(s); err != nil {
 		return err
 	}
-	until := time.Now().Add(5 * time.Second)
-	for shelfAlive(s.AgentPID, s.NamingAgentStarted) && time.Now().Before(until) {
-		time.Sleep(100 * time.Millisecond)
+	var grace uint32
+	if p, err := peek(s.PID, 0); err == nil && shelfIdle(s, p) {
+		// Exit can destroy the composer before the sender sees its receipt.
+		_ = shelfSend(s, "/exit")
+		grace = 5000
 	}
-	if shelfAlive(s.AgentPID, s.NamingAgentStarted) {
-		return errors.New("Agent did not exit; saved entry kept, no process was killed")
+	state, err := windows.WaitForSingleObject(h, grace)
+	if err != nil {
+		return err
+	}
+	if state == uint32(windows.WAIT_TIMEOUT) {
+		if err := windows.TerminateProcess(h, 1); err != nil {
+			if state, _ := windows.WaitForSingleObject(h, 0); state != windows.WAIT_OBJECT_0 {
+				return err
+			}
+		}
+		if state, err := windows.WaitForSingleObject(h, 2000); err != nil || state != windows.WAIT_OBJECT_0 {
+			return errors.New("Saved successfully; agent exit could not be verified")
+		}
 	}
 	if !shelfSourceAlive(e) {
 		return nil
@@ -418,14 +426,16 @@ func shelfClose(e shelfEntry) error {
 	if err != nil {
 		return err
 	}
-	otherChildren := false
+	if !shelfSourceAlive(e) {
+		return nil
+	}
 	for _, pid := range m.descendants(s.PID) {
-		if p := m[pid]; p != nil && p.Name != "conhost.exe" && p.Name != "openconsole.exe" {
-			otherChildren = true
+		if p := m[pid]; pid != s.AgentPID && p != nil && p.Name != "conhost.exe" && p.Name != "openconsole.exe" && isAlive(pid) {
+			return fmt.Errorf("Agent exited; host still has a running child (%s, PID %d), so it was left open", p.Name, pid)
 		}
 	}
-	if otherChildren || m[s.PID] == nil || m[s.PID].Name != "cmd.exe" {
-		return errors.New("Agent exited; host shell still has child processes, so it was left open")
+	if m[s.PID] == nil || !strings.EqualFold(m[s.PID].Name, "cmd.exe") {
+		return errors.New("Agent exited; remaining host is not a verified cmd shell")
 	}
 	if !shelfSourceAlive(e) {
 		return nil
@@ -441,7 +451,7 @@ func shelfClose(e shelfEntry) error {
 	if err = inject(s.PID, "exit", true); err != nil {
 		return err
 	}
-	until = time.Now().Add(2 * time.Second)
+	until := time.Now().Add(2 * time.Second)
 	for shelfSourceAlive(e) && time.Now().Before(until) {
 		time.Sleep(100 * time.Millisecond)
 	}
