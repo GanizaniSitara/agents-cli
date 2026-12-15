@@ -19,6 +19,17 @@ import (
 
 const shelfFixtureID = "12345678-1234-5678-1234-123456789abc"
 
+func TestShelfResumeIdentityAfterLauncherOptions(t *testing.T) {
+	if got := resumeThread("codex.exe --no-daemon --dangerously-bypass-approvals-and-sandbox -m gpt-6.2-astra resume " + shelfFixtureID); got != shelfFixtureID {
+		t.Fatalf("missed explicit resume ID: %q", got)
+	}
+	for _, prefix := range []string{"codex.exe exec ", "codex.exe --model ", "codex.exe -- "} {
+		if got := resumeThread(prefix + "resume " + shelfFixtureID); got != "" {
+			t.Fatalf("mistook argument for resume subcommand: %q", got)
+		}
+	}
+}
+
 func shelfFixtureMain() bool {
 	if os.Getenv("AGENTS_CLI_TEST_SHELF") != "1" {
 		return false
@@ -81,6 +92,9 @@ func shelfFixtureMain() bool {
 				os.Exit(0)
 			}
 			if strings.TrimSpace(line) == "/exit" {
+				if os.Getenv("SHELF_FIXTURE_IGNORE_EXIT") == "1" {
+					continue
+				}
 				os.Exit(0)
 			}
 			if path := os.Getenv("MASTER_FIXTURE_RECEIPT"); path != "" {
@@ -97,6 +111,10 @@ func shelfFixtureMain() bool {
 }
 
 func TestShelfNativeSaveCloseResumeRoundTrip(t *testing.T) {
+	t.Run("cmd-host-ignores-exit", func(t *testing.T) {
+		t.Setenv("SHELF_FIXTURE_IGNORE_EXIT", "1")
+		testShelfNativeRoundTrip(t, true)
+	})
 	for _, host := range []bool{false, true} {
 		t.Run(fmt.Sprint("cmd-host-", host), func(t *testing.T) { testShelfNativeRoundTrip(t, host) })
 	}
