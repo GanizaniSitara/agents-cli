@@ -276,3 +276,20 @@ func TestShelfManualResumeAndHistory(t *testing.T) {
 		t.Fatal("history lost a record")
 	}
 }
+func TestShelfInterruptedStartup(t *testing.T) {
+	pid := uint32(os.Getpid())
+	process := shelfLiveProcess{pid, startTime(pid).Format(time.RFC3339Nano)}
+	entry := shelfEntry{State: "starting", Conversation: shelfFixtureID, ResumedPID: pid, ResumedStart: process.started}
+	rows := []shelfEntry{entry}
+	if reconcileShelfStarts(rows, nil, nil) || rows[0].State != "starting" {
+		t.Fatal("process creation alone confirmed startup")
+	}
+	rows[0].ResumedStart = "old generation"
+	if !reconcileShelfStarts(rows, nil, nil) || len(watchShelfVisible(rows, "")) != 1 || rows[0].Conversation != shelfFixtureID {
+		t.Fatal("failed startup lost the saved conversation")
+	}
+	rows[0] = entry
+	if !reconcileShelfStarts(rows, nil, map[shelfLiveProcess]bool{process: true}) || rows[0].State != "resumed" {
+		t.Fatal("ready session did not complete startup")
+	}
+}
