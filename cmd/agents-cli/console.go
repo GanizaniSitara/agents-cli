@@ -21,6 +21,8 @@ import (
 
 type peekResult struct {
 	ComposerStartRow int      `json:"composer_start_row,omitempty"` // one-based; zero means unverified
+	CursorRow        int      `json:"cursor_row,omitempty"`         // one-based; zero means outside window
+	CursorPrefix     string   `json:"cursor_prefix,omitempty"`
 	Title            string   `json:"title"`
 	Lines            []string `json:"lines"`
 	Width            int      `json:"width"`
@@ -374,10 +376,12 @@ func doPeekProgress(pid uint32, above int, progress func(string) error) *peekRes
 			end = int(read)
 		}
 		x := int(info.Cursor.X)
-		if pos/width+top == int(info.Cursor.Y) && x > 0 && pos+x <= end {
-			prefix := cleanConsoleLine(windows.UTF16ToString(buf[pos : pos+x]))
-			if prefix == "❯" || prefix == "❯\u00a0" || prefix == ">" || prefix == ">\u00a0" {
-				r.ComposerStartRow = len(r.Lines) + 1
+		if pos/width+top == int(info.Cursor.Y) && x >= 0 && pos+x <= end {
+			r.CursorRow = len(r.Lines) + 1
+			r.CursorPrefix = strings.ReplaceAll(strings.ReplaceAll(windows.UTF16ToString(buf[pos:pos+x]), "\x00", ""), "\x0f", "")
+			prefix := strings.TrimRight(r.CursorPrefix, " ")
+			if x > 0 && (prefix == "❯" || prefix == "❯\u00a0" || prefix == ">" || prefix == ">\u00a0") {
+				r.ComposerStartRow = r.CursorRow
 			}
 		}
 		r.Lines = append(r.Lines, cleanConsoleLine(windows.UTF16ToString(buf[pos:end])))

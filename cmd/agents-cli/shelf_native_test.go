@@ -43,6 +43,13 @@ func shelfFixtureMain() bool {
 		emit(map[string]uintptr{"hwnd": h})
 		os.Exit(0)
 	}
+	if len(os.Args) > 2 && os.Args[1] == "_shelf-wrapper" {
+		child := exec.Command(os.Args[2], os.Args[3:]...)
+		child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
+		_ = child.Run()
+		time.Sleep(80 * time.Millisecond)
+		os.Exit(0)
+	}
 	if len(os.Args) > 1 && (os.Args[1] == "_shelf-fixture" || os.Args[1] == "--resume") {
 		if os.Args[1] == "--resume" && (len(os.Args) < 3 || os.Args[2] != shelfFixtureID) {
 			os.Exit(42)
@@ -75,6 +82,10 @@ func shelfFixtureMain() bool {
 		k32.NewProc("SetConsoleOutputCP").Call(65001)
 		if os.Getenv("MASTER_FIXTURE_RECEIPT") != "" {
 			_, _ = out.WriteString("Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\nEnter to select\r\n")
+		} else if os.Getenv("SHELF_FIXTURE_LAUNCHER_BATCH") == "1" && os.Args[1] == "_shelf-fixture" {
+			_, _ = out.WriteString("Claude Code\r\n────────────────────────\r\n❯\u00a0suggested follow-up\r\n────────────────────────\r\n  Opus 5.5 | ctx 68% left (status footer)\r\n  ⏵⏵ bypass permissions on · 2 shells\r\n  ←/→ tabs · esc close\r\n")
+			// Leave the caret at the start of the composer suggestion with TUI footer lines below.
+			k32.NewProc("SetConsoleCursorPosition").Call(out.Fd(), uintptr((uint32(2)<<16)|2))
 		} else {
 			_, _ = out.WriteString("Claude Code\r\n────────────────────────\r\n❯ \r\n────────────────────────\r\n? for shortcuts\r\n")
 		}
@@ -111,6 +122,10 @@ func shelfFixtureMain() bool {
 }
 
 func TestShelfNativeSaveCloseResumeRoundTrip(t *testing.T) {
+	t.Run("launcher-batch-tui-debris", func(t *testing.T) {
+		t.Setenv("SHELF_FIXTURE_LAUNCHER_BATCH", "1")
+		testShelfNativeRoundTrip(t, true)
+	})
 	t.Run("cmd-host-ignores-exit", func(t *testing.T) {
 		t.Setenv("SHELF_FIXTURE_IGNORE_EXIT", "1")
 		testShelfNativeRoundTrip(t, true)
@@ -127,17 +142,37 @@ func testShelfNativeRoundTrip(t *testing.T, host bool) {
 	t.Setenv("APPDATA", t.TempDir())
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 	exe, _ := os.Executable()
+	workDir := t.TempDir()
 	cmd := exec.Command(exe, "_shelf-fixture")
 	if host {
-		cmd = exec.Command("cmd.exe", "/d", "/k", exe, "_shelf-fixture")
+		if os.Getenv("SHELF_FIXTURE_LAUNCHER_BATCH") == "1" {
+			bat := filepath.Join(t.TempDir(), "launch-fixture.bat")
+			script := fmt.Sprintf("@echo off\r\ncd /d %q\r\n%q _shelf-wrapper %q _shelf-fixture\r\necho.\r\necho [session ended - window kept alive]\r\ncmd /d /k\r\n", workDir, exe, exe)
+			if err := os.WriteFile(bat, []byte(script), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cmd = exec.Command("cmd.exe", "/d", "/k", bat)
+		} else {
+			cmd = exec.Command("cmd.exe", "/d", "/k", exe, "_shelf-fixture")
+		}
 	}
-	cmd.Dir = t.TempDir()
+	cmd.Dir = workDir
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE, HideWindow: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer cmd.Process.Kill()
 	pid := uint32(cmd.Process.Pid)
+	defer func() {
+		if m, err := snapshot(); err == nil {
+			for _, child := range m.descendants(pid) {
+				if h, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, child); err == nil {
+					_ = windows.TerminateProcess(h, 0)
+					windows.CloseHandle(h)
+				}
+			}
+		}
+		_ = cmd.Process.Kill()
+	}()
 	agentPID := pid
 	if host {
 		until := time.Now().Add(3 * time.Second)
@@ -145,7 +180,7 @@ func testShelfNativeRoundTrip(t *testing.T, host bool) {
 		for time.Now().Before(until) {
 			m, _ := snapshot()
 			for _, child := range m.descendants(pid) {
-				if strings.EqualFold(m[child].Name, filepath.Base(exe)) {
+				if strings.EqualFold(m[child].Name, filepath.Base(exe)) && !strings.Contains(commandLine(child), "_shelf-wrapper") {
 					agentPID = child
 					break
 				}
@@ -169,7 +204,7 @@ func testShelfNativeRoundTrip(t *testing.T, host bool) {
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		p, err := peek(pid, 0)
-		if err == nil && p.Title == "Shelf test fixture" && watchRenameComposerEmpty("claude", p.Lines) {
+		if err == nil && p.Title == "Shelf test fixture" && shelfComposerEmpty("claude", p) {
 			started := startTime(pid).Format(time.RFC3339Nano)
 			// Read the real console HWND through a detached fixture helper.
 			handle := shelfFixtureWindow(pid)

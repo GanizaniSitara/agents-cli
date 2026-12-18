@@ -165,6 +165,64 @@ func TestShelfHostExitNeverAppendsToDraft(t *testing.T) {
 			t.Fatal("host draft or unknown prompt accepted")
 		}
 	}
+	for _, screen := range []peekResult{
+		{
+			CursorRow:    2,
+			CursorPrefix: `C:\Users\admin>`,
+			Lines: []string{
+				"  5h limit:            [████░░░░░░░░░░░░░░░░] 21% left (resets 23:56)",
+				`C:\Users\admin>        [██████████████░░░░░░] 72% left (resets 07:12 on 21 Dec)`,
+				"",
+				"  ←/→ tabs · ↑/↓/j/k select · c copy all · u usage settings · esc close",
+			},
+		},
+		{
+			CursorRow:    2,
+			CursorPrefix: `C:\Users\admin>`,
+			Lines: []string{
+				"[session ended - window kept alive]─────",
+				`C:\Users\admin>Opus 5.5 | ctx 68% left`,
+				"⏵⏵ bypass permissions on · 2 shells",
+			},
+		},
+	} {
+		if !shelfPromptEmpty(&screen, `C:\Users\admin\`) {
+			t.Fatalf("stale TUI debris blocked empty host prompt: %+v", screen)
+		}
+	}
+	for _, screen := range []peekResult{
+		{CursorRow: 1, CursorPrefix: `C:\Users\admin>dir`, Lines: []string{`C:\Users\admin>dir`}},
+		{CursorRow: 1, CursorPrefix: `C:\Users\admin> `, Lines: []string{`C:\Users\admin>`}},
+		{CursorRow: 2, CursorPrefix: "", Lines: []string{`C:\Users\admin>`, ""}},
+	} {
+		if shelfPromptEmpty(&screen, `C:\Users\admin`) {
+			t.Fatalf("accepted non-empty or unready host prompt: %+v", screen)
+		}
+	}
+}
+
+func TestShelfKeepaliveShellAndClaudeSuggestionIdle(t *testing.T) {
+	for _, okCmd := range []string{`cmd /k`, `cmd  /k`, `"C:\WINDOWS\System32\cmd.exe" /d /k`, `cmd.exe`} {
+		if !shelfKeepaliveCmd(okCmd) {
+			t.Fatalf("rejected bare keepalive cmd %q", okCmd)
+		}
+	}
+	for _, badCmd := range []string{`cmd /c build.bat`, `cmd /k server.bat`, `powershell.exe`, ``} {
+		if shelfKeepaliveCmd(badCmd) {
+			t.Fatalf("accepted command-running shell %q", badCmd)
+		}
+	}
+	suggestion := &peekResult{
+		Lines:            []string{"──── old ─", "❯\u00a0suggested follow-up", "────", "auto mode on"},
+		ComposerStartRow: 2,
+	}
+	if !shelfIdle(watchSample{Session: Session{Tool: "claude"}}, suggestion) {
+		t.Fatal("Claude follow-up suggestion treated as unsaved draft")
+	}
+	suggestion.ComposerStartRow = 0
+	if shelfIdle(watchSample{Session: Session{Tool: "claude"}}, suggestion) {
+		t.Fatal("Claude draft with unknown caret treated as idle")
+	}
 }
 
 func TestWatchRowMenuParkUnparkNative(t *testing.T) {
