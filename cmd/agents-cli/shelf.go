@@ -574,6 +574,11 @@ func shelfClose(e shelfEntry) error {
 	if !shelfSourceAlive(e) {
 		return nil
 	}
+	return shelfCloseHost(e, wrappers)
+}
+
+func shelfCloseHost(e shelfEntry, wrappers map[uint32]bool) error {
+	s := e.Source
 	// A /k host shell (and a launcher batch script's trailing cmd /k) may
 	// survive the agent. Exit each verified empty cmd prompt in turn; never
 	// close the shared Windows Terminal HWND.
@@ -630,7 +635,7 @@ func shelfClose(e shelfEntry) error {
 			time.Sleep(50 * time.Millisecond)
 		}
 		activeStart := startTime(activePID).Format(time.RFC3339Nano)
-		if err = inject(s.PID, "exit", true); err != nil {
+		if err := inject(s.PID, "exit", true); err != nil {
 			return err
 		}
 		until := time.Now().Add(2 * time.Second)
@@ -976,6 +981,30 @@ func cmdShelf(args []string) error {
 		return nil
 	case "tick":
 		return shelfTick(dir)
+	case "retry":
+		if len(p.pos) != 2 {
+			return errors.New("Use shelf retry ID")
+		}
+		var closeErr error
+		err := shelfChange(dir, p.pos[1], func(e *shelfEntry) error {
+			if e.State != "window-open" || e.Conversation == "" || e.Source.RootStarted == "" || e.Source.AgentPID == 0 {
+				return errors.New("Only a verified saved session with an open host can be retried")
+			}
+			if isAlive(e.Source.AgentPID) {
+				return errors.New("Original agent PID is still in use; host left open")
+			}
+			closeErr = shelfCloseHost(*e, nil)
+			if closeErr != nil {
+				e.Problem = closeErr.Error()
+			} else {
+				e.State, e.Problem = "shelved", ""
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		return closeErr
 	case "resume":
 		if len(p.pos) != 2 {
 			return errors.New("Use shelf resume ID")
