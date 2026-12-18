@@ -122,6 +122,35 @@ func watchShelfDialog(dir string, show bool) error {
 	var lastShelfTime time.Time
 	var lastShelfSize int64
 	var resume, remove, cancelPending, closeButton uintptr
+	listHeight := 0
+	layout := func(count int) {
+		if closeButton == 0 {
+			return
+		}
+		itemHeight, _, _ := watchUser.NewProc("SendMessageW").Call(list, 0x1a1, 0, 0) // LB_GETITEMHEIGHT
+		if int32(itemHeight) <= 0 {
+			return
+		}
+		height := max(164, min(count, 20)*int(itemHeight)+2)
+		if height == listHeight {
+			return
+		}
+		delta := uintptr(height - 164)
+		position := watchUser.NewProc("SetWindowPos")
+		if listHeight == 0 {
+			pos := watchNameDialogOrigin(520, int32(350+delta))
+			position.Call(window, 0, uintptr(pos.X), uintptr(pos.Y), 520, 350+delta, 0x14)
+		} else {
+			position.Call(window, 0, 0, 0, 520, 350+delta, 0x16)
+		}
+		listHeight = height
+		position.Call(list, 0, 0, 0, 480, uintptr(height), 0x16)
+		position.Call(status, 0, 12, 234+delta, 0, 0, 0x15)
+		for i, h := range []uintptr{remove, resume, cancelPending, closeButton} {
+			x := []uintptr{62, 172, 282, 402}[i]
+			position.Call(h, 0, x, 278+delta, 0, 0, 0x15)
+		}
+	}
 	busy := false
 	showAll := false
 	resuming := false
@@ -149,6 +178,7 @@ func watchShelfDialog(dir string, show bool) error {
 			lastShelfSize = info.Size()
 		}
 		rows = shelfRows(entries, windows.UTF16ToString(filter[:]), showAll)
+		layout(len(rows))
 		watchUser.NewProc("SendMessageW").Call(list, 0x184, 0, 0) // LB_RESETCONTENT
 		for _, e := range rows {
 			text := fmt.Sprintf("%s  |  %s  |  %s  |  %s", e.Name, e.Tool, e.State, e.Saved.Local().Format("02 Jan 15:04"))
