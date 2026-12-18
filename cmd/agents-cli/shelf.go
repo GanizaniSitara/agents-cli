@@ -1003,7 +1003,7 @@ func cmdShelf(args []string) error {
 		if err = json.NewDecoder(io.LimitReader(os.Stdin, 16384)).Decode(&s); err != nil {
 			return err
 		}
-		err = shelfUpdate(dir, func(entries *[]shelfEntry) error {
+		return shelfUpdate(dir, func(entries *[]shelfEntry) error {
 			for i := range *entries {
 				e := &(*entries)[i]
 				if (e.State == "preparing" || e.State == "closing") && shelfSameSource(e.Source, s) {
@@ -1015,10 +1015,6 @@ func cmdShelf(args []string) error {
 			}
 			return nil
 		})
-		if err != nil {
-			watchShelfMessage(err.Error(), false)
-		}
-		return err
 	}
 	return errors.New("Unknown shelf command")
 }

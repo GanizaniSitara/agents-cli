@@ -21,10 +21,6 @@ func watchShelfOwner() uintptr {
 	return h
 }
 
-func watchShelfMessage(text string, confirm bool) bool {
-	return watchShelfOwnedMessage(watchShelfOwner(), text, confirm)
-}
-
 func watchShelfOwnedMessage(owner uintptr, text string, confirm bool) bool {
 	flags := uintptr(0x40000 | 0x10000)
 	if confirm {
@@ -37,21 +33,13 @@ func watchShelfOwnedMessage(owner uintptr, text string, confirm bool) bool {
 }
 
 func watchShelfReview(dir string, s watchSample) error {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
 	if err := shelfSource(s); err != nil {
-		watchShelfMessage(err.Error(), false)
 		return err
 	}
 	if s.Tool != "claude" && s.Tool != "codex" {
-		watchShelfMessage(fmt.Sprintf("Verified shelving is not yet available for %s. This session will stay open.", s.Tool), false)
-		return nil
+		return fmt.Errorf("Verified shelving is not yet available for %s; window left open", s.Tool)
 	}
-	err := watchShelfAction(dir, "save", "", shelfReviewJSON(s))
-	if err != nil {
-		watchShelfMessage(err.Error(), false)
-	}
-	return err
+	return watchShelfAction(dir, "save", "", shelfReviewJSON(s))
 }
 
 // A confirmation may wait for its owner indefinitely; the subsequent disk,

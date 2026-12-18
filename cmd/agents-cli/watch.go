@@ -89,6 +89,7 @@ type watchApp struct {
 	tracker           *watchTracker
 	dir               string
 	problem           string
+	shelfProblem      string
 	stop              chan struct{}
 	consoleEvents     uint64
 	coverage          map[string]map[string]int

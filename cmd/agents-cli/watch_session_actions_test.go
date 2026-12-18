@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -74,5 +75,15 @@ func TestWatchSessionActionsAreIdempotentAndIdentityChecked(t *testing.T) {
 	}
 	if a.applySessionAction(watchSessionAction{Action: "shelve", Sample: s}) {
 		t.Fatal("parking IPC allowed a close action")
+	}
+}
+
+func TestCLIShelveRefusesUnsupportedToolsWithoutModalDialog(t *testing.T) {
+	dir := t.TempDir()
+	for _, tool := range []string{"agy", "vibe", "copilot"} {
+		_, err := runCLIShelve(dir, "123", watchSample{Session: Session{PID: 123, Tool: tool}}, 999)
+		if err == nil || !strings.Contains(err.Error(), "Verified shelving is not yet available for "+tool) {
+			t.Fatalf("tool %s did not return structured CLI error: %v", tool, err)
+		}
 	}
 }
