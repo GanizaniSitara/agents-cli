@@ -96,9 +96,25 @@ func shelfIdentity(tool, profile, conversation string) shelfLiveKey {
 }
 
 func reconcileShelved(entries []shelfEntry, live map[shelfLiveKey]shelfLiveProcess) bool {
+	return reconcileShelfStarts(entries, live, nil)
+}
+
+func reconcileShelfStarts(entries []shelfEntry, live map[shelfLiveKey]shelfLiveProcess, ready map[shelfLiveProcess]bool) bool {
 	changed := false
 	for i := range entries {
 		e := &entries[i]
+		if e.State == "starting" {
+			if shelfAlive(e.ResumedPID, e.ResumedStart) {
+				if ready[shelfLiveProcess{e.ResumedPID, e.ResumedStart}] {
+					e.State, e.Problem = "resumed", ""
+					changed = true
+				}
+				continue
+			}
+			e.State, e.Problem = "shelved", "Session exited during startup. Resume to try again."
+			e.ResumedPID, e.ResumedStart = 0, ""
+			changed = true
+		}
 		if e.State != "shelved" || e.Conversation == "" {
 			continue
 		}
@@ -118,7 +134,7 @@ func reconcileShelved(entries []shelfEntry, live map[shelfLiveKey]shelfLiveProce
 
 func shelfReconciled(dir string) ([]shelfEntry, error) {
 	entries, err := shelfRead(dir)
-	if err != nil || !slices.ContainsFunc(entries, func(e shelfEntry) bool { return e.State == "shelved" }) {
+	if err != nil || !slices.ContainsFunc(entries, func(e shelfEntry) bool { return e.State == "shelved" || e.State == "starting" }) {
 		return entries, err
 	}
 	sessions, _, err := discover(discoverOpts{})
@@ -148,9 +164,19 @@ func shelfReconciled(dir string) ([]shelfEntry, error) {
 			live[shelfIdentity(s.Tool, profile, conversation)] = shelfLiveProcess{s.PID, startTime(s.PID).Format(time.RFC3339Nano)}
 		}
 	}
-	if reconcileShelved(entries, live) {
+	ready := make(map[shelfLiveProcess]bool)
+	for _, e := range entries {
+		if e.State != "starting" || !shelfAlive(e.ResumedPID, e.ResumedStart) {
+			continue
+		}
+		screen, err := peek(e.ResumedPID, 0)
+		if err == nil && watchRenameComposerEmpty(e.Tool, screen.Lines) {
+			ready[shelfLiveProcess{e.ResumedPID, e.ResumedStart}] = true
+		}
+	}
+	if reconcileShelfStarts(entries, live, ready) {
 		err = shelfUpdate(dir, func(current *[]shelfEntry) error {
-			reconcileShelved(*current, live)
+			reconcileShelfStarts(*current, live, ready)
 			entries = *current
 			return nil
 		})
@@ -692,7 +718,7 @@ func shelfResume(dir, id string) error {
 					} // inherited markers on daemons/subagents do not identify this TUI
 					e.ResumedPID = p.PID
 					e.ResumedStart = startTime(p.PID).Format(time.RFC3339Nano)
-					e.State = "resumed"
+					e.State = "starting"
 					return nil
 				}
 			}
@@ -731,7 +757,7 @@ func shelfResume(dir, id string) error {
 		}
 		e.ResumedPID = pid
 		e.ResumedStart = startTime(e.ResumedPID).Format(time.RFC3339Nano)
-		e.State = "resumed"
+		e.State = "starting"
 		e.Problem = ""
 		return nil
 	})
