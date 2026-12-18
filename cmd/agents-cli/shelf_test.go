@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -263,7 +264,13 @@ func TestWatchRowMenuParkUnparkNative(t *testing.T) {
 
 func TestShelfNativeSearchAndCloseWithoutFocusChange(t *testing.T) {
 	dir := t.TempDir()
-	if err := shelfStore(dir, shelfEntry{ID: "saved", Name: "Mail", Tool: "codex", State: "shelved"}); err != nil {
+	if err := shelfUpdate(dir, func(entries *[]shelfEntry) error {
+		for i := 0; i < 25; i++ {
+			id := strconv.Itoa(i)
+			*entries = append(*entries, shelfEntry{ID: id, Name: "Mail " + id, Tool: "codex", State: "shelved"})
+		}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	foreground, _, _ := watchUser.NewProc("GetForegroundWindow").Call()
@@ -276,11 +283,21 @@ func TestShelfNativeSearchAndCloseWithoutFocusChange(t *testing.T) {
 			if h != 0 && watchWindowPID(h) == uint32(os.Getpid()) && watchDialogItem(h, 3) != 0 {
 				list := watchDialogItem(h, 11)
 				count, _, _ := watchUser.NewProc("SendMessageW").Call(list, 0x18b, 0, 0)
-				if count != 1 {
+				if count != 25 {
 					time.Sleep(10 * time.Millisecond)
 					continue
 				}
 				edit := watchDialogItem(h, 10)
+				var client watchRect
+				watchUser.NewProc("GetClientRect").Call(list, uintptr(unsafe.Pointer(&client)))
+				item, _, _ := watchUser.NewProc("SendMessageW").Call(list, 0x1a1, 0, 0)
+				if item == 0 || int(client.Bottom)/int(item) != 20 {
+					t.Errorf("list height %d for row height %d, want 20 rows", client.Bottom, item)
+				}
+				watchUser.NewProc("SendMessageW").Call(list, 0x197, 5, 0) // LB_SETTOPINDEX
+				if top, _, _ := watchUser.NewProc("SendMessageW").Call(list, 0x18e, 0, 0); top != 5 {
+					t.Errorf("could not scroll to final row: top index %d", top)
+				}
 				watchUser.NewProc("SetWindowTextW").Call(edit, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("missing"))))
 				watchUser.NewProc("SendMessageW").Call(h, 0x111, 10|(0x300<<16), edit)
 				count, _, _ = watchUser.NewProc("SendMessageW").Call(list, 0x18b, 0, 0)
