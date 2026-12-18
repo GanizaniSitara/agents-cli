@@ -310,6 +310,27 @@ func cmdShelfSend(args []string) (result error) {
 
 var shelfUUID = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
 
+func shelfStatusPanel(lines []string) []string {
+	end := len(lines)
+	for end > 0 && strings.TrimSpace(lines[end-1]) == "" {
+		end--
+	}
+	if end == 0 || !strings.Contains(lines[end-1], "←/→ tabs") || !strings.Contains(lines[end-1], "esc close") {
+		return nil
+	}
+	for i := end - 2; i >= 0; i-- {
+		if strings.HasPrefix(strings.TrimSpace(lines[i]), ">_ Session status") {
+			for j := i + 1; j < end; j++ {
+				if strings.Join(strings.Fields(lines[j]), " ") == "Overview Configuration Session" {
+					return lines[j+1 : end]
+				}
+			}
+			break
+		}
+	}
+	return nil
+}
+
 func shelfStatusID(lines []string) string {
 	// Only a freshly requested native status panel supplies Codex identity.
 	var ids []string
@@ -380,7 +401,7 @@ func shelfResolve(s watchSample) (shelfEntry, error) {
 		if err != nil {
 			return e, err
 		}
-		if !watchRenameComposerEmpty(s.Tool, p.Lines) {
+		if shelfStatusPanel(p.Lines) == nil && !watchRenameComposerEmpty(s.Tool, p.Lines) {
 			if err := keyFor(s.PID, s.Tool, "escape"); err != nil {
 				return e, err
 			}
@@ -400,9 +421,12 @@ func shelfResolve(s watchSample) (shelfEntry, error) {
 			}
 		}
 		before := strings.Join(p.Lines, "\n")
-		if err = shelfSend(s, "/status"); err != nil {
-			return e, err
+		var sendErr error
+		if shelfStatusPanel(p.Lines) == nil {
+			sendErr = shelfSend(s, "/status")
 		}
+		moves := 0
+		lastPanel := ""
 		until := time.Now().Add(3 * time.Second)
 		for time.Now().Before(until) {
 			time.Sleep(150 * time.Millisecond)
@@ -410,7 +434,22 @@ func shelfResolve(s watchSample) (shelfEntry, error) {
 			if err != nil {
 				return e, err
 			}
-			if strings.Join(p.Lines, "\n") != before {
+			if panel := shelfStatusPanel(p.Lines); panel != nil {
+				e.Conversation = shelfStatusID(panel)
+				if e.Conversation != "" {
+					break
+				}
+				if content := strings.Join(panel, "\n"); moves < 3 && content != lastPanel {
+					if err = shelfSource(s); err != nil {
+						return e, err
+					}
+					if err = keyFor(s.PID, s.Tool, "right"); err != nil {
+						return e, err
+					}
+					lastPanel = content
+					moves++
+				}
+			} else if sendErr == nil && strings.Join(p.Lines, "\n") != before {
 				e.Conversation = shelfStatusID(p.Lines)
 				if e.Conversation != "" {
 					break
@@ -418,6 +457,9 @@ func shelfResolve(s watchSample) (shelfEntry, error) {
 			}
 		}
 		if e.Conversation == "" {
+			if sendErr != nil {
+				return e, sendErr
+			}
 			return e, errors.New("Could not verify the current Codex session from /status; window left open")
 		}
 		// /status is a native information panel, never an agent prompt.

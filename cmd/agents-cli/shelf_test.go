@@ -93,6 +93,21 @@ func TestShelfDuplicateResumeDoesNotLaunch(t *testing.T) {
 	}
 }
 
+func TestShelfTabbedStatus(t *testing.T) {
+	const id = "01a2882d-d313-7eb1-b36b-e36b0a0bddbf"
+	lines := []string{"Session: " + id, ">_ Session status   v0.177", " Overview   Configuration   Session", "Model: test", "←/→ tabs · esc close", ""}
+	if panel := shelfStatusPanel(lines); panel == nil || shelfStatusID(panel) != "" {
+		t.Fatal("overview must exclude transcript identity")
+	}
+	lines[3] = "Session: " + id
+	if shelfStatusID(shelfStatusPanel(lines)) != id {
+		t.Fatal("missing session-tab identity")
+	}
+	if shelfStatusPanel(append(lines, "› Ask Codex to do anything")) != nil {
+		t.Fatal("historical panel considered open")
+	}
+}
+
 func TestShelfStatusIdentityAndSearch(t *testing.T) {
 	t.Setenv("USERNAME", "test-user")
 	if got := watchShortName("Mail | test-user"); got != "Mail" {
