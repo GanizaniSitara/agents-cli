@@ -170,7 +170,7 @@ func shelfReconciled(dir string) ([]shelfEntry, error) {
 			continue
 		}
 		screen, err := peek(e.ResumedPID, 0)
-		if err == nil && watchRenameComposerEmpty(e.Tool, screen.Lines) {
+		if err == nil && shelfComposerEmpty(e.Tool, screen) {
 			ready[shelfLiveProcess{e.ResumedPID, e.ResumedStart}] = true
 		}
 	}
@@ -253,8 +253,12 @@ func shelfSource(s watchSample) error {
 	return nil
 }
 
+func shelfComposerEmpty(tool string, p *peekResult) bool {
+	return p != nil && ((tool == "claude" && claudeRenameReady(p)) || watchRenameComposerEmpty(tool, p.Lines))
+}
+
 func shelfIdle(s watchSample, p *peekResult) bool {
-	return p != nil && watchRenameComposerEmpty(s.Tool, p.Lines) && s.WorkProcesses == 0 && !s.Working && (s.Agents.Running == nil || *s.Agents.Running == 0)
+	return shelfComposerEmpty(s.Tool, p) && s.WorkProcesses == 0 && !s.Working && (s.Agents.Running == nil || *s.Agents.Running == 0)
 }
 
 func shelfSend(s watchSample, text string) error {
@@ -496,6 +500,15 @@ func shelfClose(e shelfEntry) error {
 	if err := shelfSource(s); err != nil {
 		return err
 	}
+	wrappers := map[uint32]bool{}
+	if pre, err := snapshot(); err == nil {
+		for cur := pre[s.AgentPID]; cur != nil && cur.PPID != 0 && cur.PPID != s.PID; cur = pre[cur.PPID] {
+			if wrappers[cur.PPID] {
+				break
+			}
+			wrappers[cur.PPID] = true
+		}
+	}
 	var grace uint32
 	if p, err := peek(s.PID, 0); err == nil && shelfIdle(s, p) {
 		// Exit can destroy the composer before the sender sees its receipt.
@@ -519,45 +532,142 @@ func shelfClose(e shelfEntry) error {
 	if !shelfSourceAlive(e) {
 		return nil
 	}
-	// A /k host shell may survive the agent. Exit it only after verifying it
-	// has no children left; never close the shared Windows Terminal HWND.
-	m, err := snapshot()
-	if err != nil {
-		return err
-	}
-	if !shelfSourceAlive(e) {
-		return nil
-	}
-	for _, pid := range m.descendants(s.PID) {
-		if p := m[pid]; pid != s.AgentPID && p != nil && p.Name != "conhost.exe" && p.Name != "openconsole.exe" && isAlive(pid) {
-			return fmt.Errorf("Agent exited; host still has a running child (%s, PID %d), so it was left open", p.Name, pid)
+	// A /k host shell (and a launcher batch script's trailing cmd /k) may
+	// survive the agent. Exit each verified empty cmd prompt in turn; never
+	// close the shared Windows Terminal HWND.
+	for round := 0; round < 2 && shelfSourceAlive(e); round++ {
+		var activePID uint32
+		var settleErr error
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			if !shelfSourceAlive(e) {
+				return nil
+			}
+			m, err := snapshot()
+			if err != nil {
+				return err
+			}
+			if !shelfSourceAlive(e) {
+				return nil
+			}
+			var fatal error
+			activePID, settleErr, fatal = shelfActiveHostShell(m, s.PID, s.AgentPID, wrappers)
+			if fatal != nil {
+				return fatal
+			}
+			if settleErr == nil {
+				shell, err := peek(s.PID, 0)
+				if !shelfSourceAlive(e) {
+					return nil
+				}
+				if err != nil {
+					settleErr = err
+				} else if !shelfPromptEmpty(shell, shelfWorkingDirectory(activePID)) {
+					settleErr = errors.New("Saved successfully; host prompt is not empty or could not be verified, so it was left open")
+				} else {
+					m2, err := snapshot()
+					if err != nil {
+						return err
+					}
+					if !shelfSourceAlive(e) {
+						return nil
+					}
+					active2, settle2, fatal2 := shelfActiveHostShell(m2, s.PID, s.AgentPID, wrappers)
+					if fatal2 != nil {
+						return fatal2
+					}
+					if settle2 == nil && active2 == activePID {
+						settleErr = nil
+						break
+					}
+				}
+			}
+			if !time.Now().Before(deadline) {
+				return settleErr
+			}
+			time.Sleep(50 * time.Millisecond)
 		}
-	}
-	if m[s.PID] == nil || !strings.EqualFold(m[s.PID].Name, "cmd.exe") {
-		return errors.New("Agent exited; remaining host is not a verified cmd shell")
-	}
-	if !shelfSourceAlive(e) {
-		return nil
-	}
-	// Do not append exit to something the owner has typed into the host shell.
-	shell, err := peek(s.PID, 0)
-	if err != nil {
-		return err
-	}
-	if !shelfShellEmpty(shell.Lines, shelfWorkingDirectory(s.PID)) {
-		return errors.New("Saved successfully; host prompt is not empty or could not be verified, so it was left open")
-	}
-	if err = inject(s.PID, "exit", true); err != nil {
-		return err
-	}
-	until := time.Now().Add(2 * time.Second)
-	for shelfSourceAlive(e) && time.Now().Before(until) {
-		time.Sleep(100 * time.Millisecond)
+		activeStart := startTime(activePID).Format(time.RFC3339Nano)
+		if err = inject(s.PID, "exit", true); err != nil {
+			return err
+		}
+		until := time.Now().Add(2 * time.Second)
+		for shelfSourceAlive(e) && shelfAlive(activePID, activeStart) && time.Now().Before(until) {
+			time.Sleep(50 * time.Millisecond)
+		}
+		if shelfSourceAlive(e) && shelfAlive(activePID, activeStart) {
+			return errors.New("Saved successfully; host shell remains open")
+		}
 	}
 	if shelfSourceAlive(e) {
 		return errors.New("Saved successfully; host shell remains open")
 	}
 	return nil
+}
+
+func shelfActiveHostShell(m procMap, hostPID, agentPID uint32, wrappers map[uint32]bool) (uint32, error, error) {
+	if m[hostPID] == nil || !strings.EqualFold(m[hostPID].Name, "cmd.exe") {
+		return 0, nil, errors.New("Agent exited; remaining host is not a verified cmd shell")
+	}
+	var keepalive uint32
+	for _, pid := range m.descendants(hostPID) {
+		p := m[pid]
+		if pid == agentPID || p == nil || strings.EqualFold(p.Name, "conhost.exe") || strings.EqualFold(p.Name, "openconsole.exe") || !isAlive(pid) {
+			continue
+		}
+		if wrappers[pid] {
+			return 0, fmt.Errorf("Agent exited; host still has a running child (%s, PID %d), so it was left open", p.Name, pid), nil
+		}
+		if keepalive == 0 && p.PPID == hostPID && strings.EqualFold(p.Name, "cmd.exe") && shelfKeepaliveCmd(commandLine(pid)) {
+			keepalive = pid
+			continue
+		}
+		return 0, nil, fmt.Errorf("Agent exited; host still has a running child (%s, PID %d), so it was left open", p.Name, pid)
+	}
+	if keepalive != 0 {
+		return keepalive, nil, nil
+	}
+	return hostPID, nil, nil
+}
+
+func shelfKeepaliveCmd(cmdline string) bool {
+	args, err := windows.DecomposeCommandLine(cmdline)
+	if err != nil || len(args) == 0 {
+		return false
+	}
+	base := strings.ToLower(filepath.Base(args[0]))
+	if base != "cmd.exe" && base != "cmd" {
+		return false
+	}
+	for _, arg := range args[1:] {
+		if !strings.EqualFold(arg, "/k") && !strings.EqualFold(arg, "/d") {
+			return false
+		}
+	}
+	return true
+}
+
+func shelfPromptEmpty(p *peekResult, cwd string) bool {
+	if p == nil || cwd == "" {
+		return false
+	}
+	if p.CursorRow <= 0 {
+		return shelfShellEmpty(p.Lines, cwd)
+	}
+	want := filepath.Clean(cwd) + ">"
+	if strings.EqualFold(p.CursorPrefix, want) {
+		return true
+	}
+	if p.Width > 0 && len(want) > p.Width {
+		joined := p.CursorPrefix
+		for row := p.CursorRow - 2; row >= 0 && len(joined) < len(want); row-- {
+			joined = p.Lines[row] + joined
+			if strings.EqualFold(joined, want) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func shelfShellEmpty(lines []string, cwd string) bool {
