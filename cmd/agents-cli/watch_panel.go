@@ -214,6 +214,7 @@ func watchPanel(a *watchApp) error {
 	dragging := false
 	popupOpen := false
 	var dragOffset watchPoint
+	var lastDragCursor watchPoint
 	capacity := 1
 	currentDesktop := a.currentDesktop()
 	foregroundTarget := func() (watchEntry, bool) {
@@ -270,8 +271,14 @@ func watchPanel(a *watchApp) error {
 	}
 	moveDrag := func() {
 		var cursor watchPoint
-		watchUser.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&cursor)))
-		watchUser.NewProc("SetWindowPos").Call(hwnd, 0, uintptr(cursor.X-dragOffset.X), uintptr(cursor.Y-dragOffset.Y), 0, 0, 0x1|0x4|0x10)
+		ok, _, _ := watchUser.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&cursor)))
+		if ok == 0 || cursor == lastDragCursor {
+			return
+		}
+		ok, _, _ = watchUser.NewProc("SetWindowPos").Call(hwnd, 0, uintptr(cursor.X-dragOffset.X), uintptr(cursor.Y-dragOffset.Y), 0, 0, 0x1|0x4|0x10)
+		if ok != 0 {
+			lastDragCursor = cursor
+		}
 	}
 	brush, _, _ := watchGDI.NewProc("CreateSolidBrush").Call(theme.colour(theme.Background))
 	defer watchGDI.NewProc("DeleteObject").Call(brush)
@@ -734,6 +741,8 @@ func watchPanel(a *watchApp) error {
 			if x >= 0 && x < 130 && y >= 0 && y < 34 {
 				dragging = true
 				dragOffset = watchPoint{x, y}
+				lastDragCursor = dragOffset
+				watchUser.NewProc("ClientToScreen").Call(window, uintptr(unsafe.Pointer(&lastDragCursor)))
 				watchUser.NewProc("SetCapture").Call(window)
 				watchUser.NewProc("SetTimer").Call(window, 2, 16, 0)
 				return 0
@@ -910,6 +919,7 @@ func watchPanel(a *watchApp) error {
 		case 0x0f: // WM_PAINT
 			var ps watchPaint
 			dc, _, _ := watchUser.NewProc("BeginPaint").Call(window, uintptr(unsafe.Pointer(&ps)))
+			paintDC := dc
 			var buffer, bufferDC uintptr
 			if bufferInit == 0 && ps.Rect.Right > ps.Rect.Left && ps.Rect.Bottom > ps.Rect.Top {
 				buffer, _, _ = panelThemeDLL.NewProc("BeginBufferedPaint").Call(dc, uintptr(unsafe.Pointer(&ps.Rect)), 0, 0, uintptr(unsafe.Pointer(&bufferDC)))
@@ -969,6 +979,16 @@ func watchPanel(a *watchApp) error {
 			{
 				for i, row := range frame.Rows {
 					top := int32(34 + i*panelRowHeight(settings.CompactMode))
+					bounds := watchRect{0, top, 360, top + int32(panelRowHeight(settings.CompactMode))}
+					if bounds.Bottom <= ps.Rect.Top || bounds.Top >= ps.Rect.Bottom {
+						continue
+					}
+					// BeginPaint's DC retains the precise update region even when the
+					// buffered DC spans several disjoint invalidated rows.
+					visible, _, _ := watchGDI.NewProc("RectVisible").Call(paintDC, uintptr(unsafe.Pointer(&bounds)))
+					if visible == 0 {
+						continue
+					}
 					age := time.Since(row.Changed)
 					phase := row.Sample.Phase
 					if phase == "" {

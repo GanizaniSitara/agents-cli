@@ -981,6 +981,11 @@ func cmdShelf(args []string) error {
 		return nil
 	case "tick":
 		return shelfTick(dir)
+	case "resume-with":
+		if len(p.pos) != 3 {
+			return errors.New("Use shelf resume-with ID claude|codex")
+		}
+		return shelfResumeWith(dir, p.pos[1], p.pos[2])
 	case "retry":
 		if len(p.pos) != 2 {
 			return errors.New("Use shelf retry ID")
