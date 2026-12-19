@@ -45,7 +45,7 @@ type shelfEntry struct {
 func shelfPath(dir string) string { return filepath.Join(dir, "shelf.json") }
 
 func (a *watchApp) refreshShelfPending() {
-	entries, err := shelfRead(a.dir)
+	entries, err := shelfReconciled(a.dir)
 	if err != nil {
 		return
 	}
@@ -83,6 +83,105 @@ func shelfRead(dir string) ([]shelfEntry, error) {
 		return nil, fmt.Errorf("Shelf is unreadable; no entries changed: %w", err)
 	}
 	return entries, nil
+}
+
+type shelfLiveKey struct{ tool, profile, conversation string }
+type shelfLiveProcess struct {
+	pid     uint32
+	started string
+}
+
+func shelfIdentity(tool, profile, conversation string) shelfLiveKey {
+	return shelfLiveKey{tool, profileKey(profile), strings.ToLower(conversation)}
+}
+
+func reconcileShelved(entries []shelfEntry, live map[shelfLiveKey]shelfLiveProcess) bool {
+	return reconcileShelfStarts(entries, live, nil)
+}
+
+func reconcileShelfStarts(entries []shelfEntry, live map[shelfLiveKey]shelfLiveProcess, ready map[shelfLiveProcess]bool) bool {
+	changed := false
+	for i := range entries {
+		e := &entries[i]
+		if e.State == "starting" {
+			if shelfAlive(e.ResumedPID, e.ResumedStart) {
+				if ready[shelfLiveProcess{e.ResumedPID, e.ResumedStart}] {
+					e.State, e.Problem = "resumed", ""
+					changed = true
+				}
+				continue
+			}
+			e.State, e.Problem = "shelved", "Session exited during startup. Resume to try again."
+			e.ResumedPID, e.ResumedStart = 0, ""
+			changed = true
+		}
+		if e.State != "shelved" || e.Conversation == "" {
+			continue
+		}
+		for _, setting := range e.Env {
+			key, profile, ok := strings.Cut(setting, "=")
+			if !ok || !(e.Tool == "codex" && key == "CODEX_HOME" || e.Tool == "claude" && key == "CLAUDE_CONFIG_DIR") {
+				continue
+			}
+			if p, ok := live[shelfIdentity(e.Tool, profile, e.Conversation)]; ok && shelfAlive(p.pid, p.started) {
+				e.State, e.ResumedPID, e.ResumedStart, e.Problem = "resumed", p.pid, p.started, ""
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+func shelfReconciled(dir string) ([]shelfEntry, error) {
+	entries, err := shelfRead(dir)
+	if err != nil || !slices.ContainsFunc(entries, func(e shelfEntry) bool { return e.State == "shelved" || e.State == "starting" }) {
+		return entries, err
+	}
+	sessions, _, err := discover(discoverOpts{})
+	if err != nil {
+		return nil, err
+	}
+	live := make(map[shelfLiveKey]shelfLiveProcess)
+	for _, s := range sessions {
+		if s.AgentPID == 0 || !s.Alive {
+			continue
+		}
+		var profile, conversation string
+		switch s.Tool {
+		case "codex":
+			profile = s.Home
+			conversation = firstNonEmpty(resumeThread(commandLine(s.AgentPID)), s.ThreadID, s.SessionID)
+		case "claude":
+			base, record, err := claudeSessionRecord(watchSample{Session: s})
+			if err != nil {
+				continue
+			}
+			profile, conversation = base, record.SessionID
+		default:
+			continue
+		}
+		if profile != "" && conversation != "" {
+			live[shelfIdentity(s.Tool, profile, conversation)] = shelfLiveProcess{s.PID, startTime(s.PID).Format(time.RFC3339Nano)}
+		}
+	}
+	ready := make(map[shelfLiveProcess]bool)
+	for _, e := range entries {
+		if e.State != "starting" || !shelfAlive(e.ResumedPID, e.ResumedStart) {
+			continue
+		}
+		screen, err := peek(e.ResumedPID, 0)
+		if err == nil && shelfComposerEmpty(e.Tool, screen) {
+			ready[shelfLiveProcess{e.ResumedPID, e.ResumedStart}] = true
+		}
+	}
+	if reconcileShelfStarts(entries, live, ready) {
+		err = shelfUpdate(dir, func(current *[]shelfEntry) error {
+			reconcileShelfStarts(*current, live, ready)
+			entries = *current
+			return nil
+		})
+	}
+	return entries, err
 }
 
 // All writers, including pending requests and resume, serialize across processes.
@@ -154,8 +253,12 @@ func shelfSource(s watchSample) error {
 	return nil
 }
 
+func shelfComposerEmpty(tool string, p *peekResult) bool {
+	return p != nil && ((tool == "claude" && claudeRenameReady(p)) || watchRenameComposerEmpty(tool, p.Lines))
+}
+
 func shelfIdle(s watchSample, p *peekResult) bool {
-	return p != nil && watchRenameComposerEmpty(s.Tool, p.Lines) && s.WorkProcesses == 0 && !s.Working && (s.Agents.Running == nil || *s.Agents.Running == 0)
+	return shelfComposerEmpty(s.Tool, p) && s.WorkProcesses == 0 && !s.Working && (s.Agents.Running == nil || *s.Agents.Running == 0)
 }
 
 func shelfSend(s watchSample, text string) error {
@@ -206,6 +309,27 @@ func cmdShelfSend(args []string) (result error) {
 }
 
 var shelfUUID = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+
+func shelfStatusPanel(lines []string) []string {
+	end := len(lines)
+	for end > 0 && strings.TrimSpace(lines[end-1]) == "" {
+		end--
+	}
+	if end == 0 || !strings.Contains(lines[end-1], "←/→ tabs") || !strings.Contains(lines[end-1], "esc close") {
+		return nil
+	}
+	for i := end - 2; i >= 0; i-- {
+		if strings.HasPrefix(strings.TrimSpace(lines[i]), ">_ Session status") {
+			for j := i + 1; j < end; j++ {
+				if strings.Join(strings.Fields(lines[j]), " ") == "Overview Configuration Session" {
+					return lines[j+1 : end]
+				}
+			}
+			break
+		}
+	}
+	return nil
+}
 
 func shelfStatusID(lines []string) string {
 	// Only a freshly requested native status panel supplies Codex identity.
@@ -277,7 +401,7 @@ func shelfResolve(s watchSample) (shelfEntry, error) {
 		if err != nil {
 			return e, err
 		}
-		if !watchRenameComposerEmpty(s.Tool, p.Lines) {
+		if shelfStatusPanel(p.Lines) == nil && !watchRenameComposerEmpty(s.Tool, p.Lines) {
 			if err := keyFor(s.PID, s.Tool, "escape"); err != nil {
 				return e, err
 			}
@@ -297,9 +421,12 @@ func shelfResolve(s watchSample) (shelfEntry, error) {
 			}
 		}
 		before := strings.Join(p.Lines, "\n")
-		if err = shelfSend(s, "/status"); err != nil {
-			return e, err
+		var sendErr error
+		if shelfStatusPanel(p.Lines) == nil {
+			sendErr = shelfSend(s, "/status")
 		}
+		moves := 0
+		lastPanel := ""
 		until := time.Now().Add(3 * time.Second)
 		for time.Now().Before(until) {
 			time.Sleep(150 * time.Millisecond)
@@ -307,7 +434,22 @@ func shelfResolve(s watchSample) (shelfEntry, error) {
 			if err != nil {
 				return e, err
 			}
-			if strings.Join(p.Lines, "\n") != before {
+			if panel := shelfStatusPanel(p.Lines); panel != nil {
+				e.Conversation = shelfStatusID(panel)
+				if e.Conversation != "" {
+					break
+				}
+				if content := strings.Join(panel, "\n"); moves < 3 && content != lastPanel {
+					if err = shelfSource(s); err != nil {
+						return e, err
+					}
+					if err = keyFor(s.PID, s.Tool, "right"); err != nil {
+						return e, err
+					}
+					lastPanel = content
+					moves++
+				}
+			} else if sendErr == nil && strings.Join(p.Lines, "\n") != before {
 				e.Conversation = shelfStatusID(p.Lines)
 				if e.Conversation != "" {
 					break
@@ -315,6 +457,9 @@ func shelfResolve(s watchSample) (shelfEntry, error) {
 			}
 		}
 		if e.Conversation == "" {
+			if sendErr != nil {
+				return e, sendErr
+			}
 			return e, errors.New("Could not verify the current Codex session from /status; window left open")
 		}
 		// /status is a native information panel, never an agent prompt.
@@ -397,6 +542,15 @@ func shelfClose(e shelfEntry) error {
 	if err := shelfSource(s); err != nil {
 		return err
 	}
+	wrappers := map[uint32]bool{}
+	if pre, err := snapshot(); err == nil {
+		for cur := pre[s.AgentPID]; cur != nil && cur.PPID != 0 && cur.PPID != s.PID; cur = pre[cur.PPID] {
+			if wrappers[cur.PPID] {
+				break
+			}
+			wrappers[cur.PPID] = true
+		}
+	}
 	var grace uint32
 	if p, err := peek(s.PID, 0); err == nil && shelfIdle(s, p) {
 		// Exit can destroy the composer before the sender sees its receipt.
@@ -420,45 +574,147 @@ func shelfClose(e shelfEntry) error {
 	if !shelfSourceAlive(e) {
 		return nil
 	}
-	// A /k host shell may survive the agent. Exit it only after verifying it
-	// has no children left; never close the shared Windows Terminal HWND.
-	m, err := snapshot()
-	if err != nil {
-		return err
-	}
-	if !shelfSourceAlive(e) {
-		return nil
-	}
-	for _, pid := range m.descendants(s.PID) {
-		if p := m[pid]; pid != s.AgentPID && p != nil && p.Name != "conhost.exe" && p.Name != "openconsole.exe" && isAlive(pid) {
-			return fmt.Errorf("Agent exited; host still has a running child (%s, PID %d), so it was left open", p.Name, pid)
+	return shelfCloseHost(e, wrappers)
+}
+
+func shelfCloseHost(e shelfEntry, wrappers map[uint32]bool) error {
+	s := e.Source
+	// A /k host shell (and a launcher batch script's trailing cmd /k) may
+	// survive the agent. Exit each verified empty cmd prompt in turn; never
+	// close the shared Windows Terminal HWND.
+	for round := 0; round < 2 && shelfSourceAlive(e); round++ {
+		var activePID uint32
+		var settleErr error
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			if !shelfSourceAlive(e) {
+				return nil
+			}
+			m, err := snapshot()
+			if err != nil {
+				return err
+			}
+			if !shelfSourceAlive(e) {
+				return nil
+			}
+			var fatal error
+			activePID, settleErr, fatal = shelfActiveHostShell(m, s.PID, s.AgentPID, wrappers)
+			if fatal != nil {
+				return fatal
+			}
+			if settleErr == nil {
+				shell, err := peek(s.PID, 0)
+				if !shelfSourceAlive(e) {
+					return nil
+				}
+				if err != nil {
+					settleErr = err
+				} else if !shelfPromptEmpty(shell, shelfWorkingDirectory(activePID)) {
+					settleErr = errors.New("Saved successfully; host prompt is not empty or could not be verified, so it was left open")
+				} else {
+					m2, err := snapshot()
+					if err != nil {
+						return err
+					}
+					if !shelfSourceAlive(e) {
+						return nil
+					}
+					active2, settle2, fatal2 := shelfActiveHostShell(m2, s.PID, s.AgentPID, wrappers)
+					if fatal2 != nil {
+						return fatal2
+					}
+					if settle2 == nil && active2 == activePID {
+						settleErr = nil
+						break
+					}
+				}
+			}
+			if !time.Now().Before(deadline) {
+				return settleErr
+			}
+			time.Sleep(50 * time.Millisecond)
 		}
-	}
-	if m[s.PID] == nil || !strings.EqualFold(m[s.PID].Name, "cmd.exe") {
-		return errors.New("Agent exited; remaining host is not a verified cmd shell")
-	}
-	if !shelfSourceAlive(e) {
-		return nil
-	}
-	// Do not append exit to something the owner has typed into the host shell.
-	shell, err := peek(s.PID, 0)
-	if err != nil {
-		return err
-	}
-	if !shelfShellEmpty(shell.Lines, shelfWorkingDirectory(s.PID)) {
-		return errors.New("Saved successfully; host prompt is not empty or could not be verified, so it was left open")
-	}
-	if err = inject(s.PID, "exit", true); err != nil {
-		return err
-	}
-	until := time.Now().Add(2 * time.Second)
-	for shelfSourceAlive(e) && time.Now().Before(until) {
-		time.Sleep(100 * time.Millisecond)
+		activeStart := startTime(activePID).Format(time.RFC3339Nano)
+		if err := inject(s.PID, "exit", true); err != nil {
+			return err
+		}
+		until := time.Now().Add(2 * time.Second)
+		for shelfSourceAlive(e) && shelfAlive(activePID, activeStart) && time.Now().Before(until) {
+			time.Sleep(50 * time.Millisecond)
+		}
+		if shelfSourceAlive(e) && shelfAlive(activePID, activeStart) {
+			return errors.New("Saved successfully; host shell remains open")
+		}
 	}
 	if shelfSourceAlive(e) {
 		return errors.New("Saved successfully; host shell remains open")
 	}
 	return nil
+}
+
+func shelfActiveHostShell(m procMap, hostPID, agentPID uint32, wrappers map[uint32]bool) (uint32, error, error) {
+	if m[hostPID] == nil || !strings.EqualFold(m[hostPID].Name, "cmd.exe") {
+		return 0, nil, errors.New("Agent exited; remaining host is not a verified cmd shell")
+	}
+	var keepalive uint32
+	for _, pid := range m.descendants(hostPID) {
+		p := m[pid]
+		if pid == agentPID || p == nil || strings.EqualFold(p.Name, "conhost.exe") || strings.EqualFold(p.Name, "openconsole.exe") || !isAlive(pid) {
+			continue
+		}
+		if wrappers[pid] {
+			return 0, fmt.Errorf("Agent exited; host still has a running child (%s, PID %d), so it was left open", p.Name, pid), nil
+		}
+		if keepalive == 0 && p.PPID == hostPID && strings.EqualFold(p.Name, "cmd.exe") && shelfKeepaliveCmd(commandLine(pid)) {
+			keepalive = pid
+			continue
+		}
+		return 0, nil, fmt.Errorf("Agent exited; host still has a running child (%s, PID %d), so it was left open", p.Name, pid)
+	}
+	if keepalive != 0 {
+		return keepalive, nil, nil
+	}
+	return hostPID, nil, nil
+}
+
+func shelfKeepaliveCmd(cmdline string) bool {
+	args, err := windows.DecomposeCommandLine(cmdline)
+	if err != nil || len(args) == 0 {
+		return false
+	}
+	base := strings.ToLower(filepath.Base(args[0]))
+	if base != "cmd.exe" && base != "cmd" {
+		return false
+	}
+	for _, arg := range args[1:] {
+		if !strings.EqualFold(arg, "/k") && !strings.EqualFold(arg, "/d") {
+			return false
+		}
+	}
+	return true
+}
+
+func shelfPromptEmpty(p *peekResult, cwd string) bool {
+	if p == nil || cwd == "" {
+		return false
+	}
+	if p.CursorRow <= 0 {
+		return shelfShellEmpty(p.Lines, cwd)
+	}
+	want := filepath.Clean(cwd) + ">"
+	if strings.EqualFold(p.CursorPrefix, want) {
+		return true
+	}
+	if p.Width > 0 && len(want) > p.Width {
+		joined := p.CursorPrefix
+		for row := p.CursorRow - 2; row >= 0 && len(joined) < len(want); row-- {
+			joined = p.Lines[row] + joined
+			if strings.EqualFold(joined, want) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func shelfShellEmpty(lines []string, cwd string) bool {
@@ -619,7 +875,7 @@ func shelfResume(dir, id string) error {
 					} // inherited markers on daemons/subagents do not identify this TUI
 					e.ResumedPID = p.PID
 					e.ResumedStart = startTime(p.PID).Format(time.RFC3339Nano)
-					e.State = "resumed"
+					e.State = "starting"
 					return nil
 				}
 			}
@@ -658,7 +914,7 @@ func shelfResume(dir, id string) error {
 		}
 		e.ResumedPID = pid
 		e.ResumedStart = startTime(e.ResumedPID).Format(time.RFC3339Nano)
-		e.State = "resumed"
+		e.State = "starting"
 		e.Problem = ""
 		return nil
 	})
@@ -701,7 +957,7 @@ func shelfStartConsole(exe string, args []string, dir string, env []string) (uin
 }
 
 func cmdShelf(args []string) error {
-	p, err := parseArgs(args)
+	p, err := parseArgs(args, "all")
 	if err != nil {
 		return err
 	}
@@ -714,20 +970,50 @@ func cmdShelf(args []string) error {
 	}
 	switch p.pos[0] {
 	case "list":
-		entries, err := shelfRead(dir)
+		entries, err := shelfReconciled(dir)
 		if err != nil {
 			return err
+		}
+		if !p.boolean("all") {
+			entries = watchShelfVisible(entries, "")
 		}
 		emit(entries)
 		return nil
 	case "tick":
 		return shelfTick(dir)
+	case "retry":
+		if len(p.pos) != 2 {
+			return errors.New("Use shelf retry ID")
+		}
+		var closeErr error
+		err := shelfChange(dir, p.pos[1], func(e *shelfEntry) error {
+			if e.State != "window-open" || e.Conversation == "" || e.Source.RootStarted == "" || e.Source.AgentPID == 0 {
+				return errors.New("Only a verified saved session with an open host can be retried")
+			}
+			if isAlive(e.Source.AgentPID) {
+				return errors.New("Original agent PID is still in use; host left open")
+			}
+			closeErr = shelfCloseHost(*e, nil)
+			if closeErr != nil {
+				e.Problem = closeErr.Error()
+			} else {
+				e.State, e.Problem = "shelved", ""
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		return closeErr
 	case "resume":
 		if len(p.pos) != 2 {
 			return errors.New("Use shelf resume ID")
 		}
+		if _, err := shelfReconciled(dir); err != nil {
+			return err
+		}
 		return shelfResumeAndPresent(dir, p.pos[1])
-	case "remove":
+	case "remove", "clear":
 		if len(p.pos) != 2 {
 			return errors.New("Use shelf remove ID")
 		}
@@ -788,7 +1074,7 @@ func cmdShelf(args []string) error {
 		if err = json.NewDecoder(io.LimitReader(os.Stdin, 16384)).Decode(&s); err != nil {
 			return err
 		}
-		err = shelfUpdate(dir, func(entries *[]shelfEntry) error {
+		return shelfUpdate(dir, func(entries *[]shelfEntry) error {
 			for i := range *entries {
 				e := &(*entries)[i]
 				if (e.State == "preparing" || e.State == "closing") && shelfSameSource(e.Source, s) {
@@ -800,10 +1086,6 @@ func cmdShelf(args []string) error {
 			}
 			return nil
 		})
-		if err != nil {
-			watchShelfMessage(err.Error(), false)
-		}
-		return err
 	}
 	return errors.New("Unknown shelf command")
 }

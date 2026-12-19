@@ -156,33 +156,15 @@ func cmdSessionAction(action string, args []string) error {
 		return nil
 	}
 	if action == "shelve" {
-		// Review and confirmation are owner-paced. Queueing a busy caller
-		// lets the current turn finish before the existing idle-safe close.
-		exe, err := os.Executable()
+		var selfRoot uint32
+		if processes, err := snapshot(); err == nil {
+			selfRoot = processes.selfRoot()
+		}
+		out, err := runCLIShelve(dir, p.pos[0], sample, selfRoot)
 		if err != nil {
 			return err
 		}
-		cmd := watchBackgroundCommand(exe, []string{"shelf", "review", "--state-dir", dir}, nil)
-		// Hand off through a real pipe before returning; os/exec's reader
-		// goroutine could be terminated with this short-lived parent.
-		reader, writer, err := os.Pipe()
-		if err != nil {
-			return err
-		}
-		defer writer.Close()
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = reader, nil, nil
-		if err = cmd.Start(); err != nil {
-			reader.Close()
-			return err
-		}
-		reader.Close()
-		_, err = writer.Write([]byte(shelfReviewJSON(sample)))
-		writer.Close()
-		cmd.Process.Release()
-		if err != nil {
-			return err
-		}
-		emit(map[string]any{"shelving_requested": true, "pid": sample.PID})
+		emit(out)
 		return nil
 	}
 	window := watchShelfOwner()
@@ -199,4 +181,45 @@ func cmdSessionAction(action string, args []string) error {
 	}
 	emit(map[string]any{"action": action, "pid": sample.PID, "parked": action == "park"})
 	return nil
+}
+
+// CLI shelving never opens modal MessageBox dialogs; non-self targets return
+// structured success or error synchronously, while self detaches shelf save.
+func runCLIShelve(dir, ref string, sample watchSample, selfRoot uint32) (map[string]any, error) {
+	if sample.Tool != "claude" && sample.Tool != "codex" {
+		return nil, fmt.Errorf("Verified shelving is not yet available for %s; window left open", sample.Tool)
+	}
+	if ref == "self" || (selfRoot != 0 && selfRoot == sample.PID) {
+		entry, err := shelfResolve(sample)
+		if err != nil {
+			return nil, err
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			return nil, err
+		}
+		cmd := watchBackgroundCommand(exe, []string{"shelf", "save", "--state-dir", dir}, nil)
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			return nil, err
+		}
+		defer writer.Close()
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = reader, nil, nil
+		if err = cmd.Start(); err != nil {
+			reader.Close()
+			return nil, err
+		}
+		reader.Close()
+		_, err = writer.Write([]byte(shelfReviewJSON(sample)))
+		writer.Close()
+		cmd.Process.Release()
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"shelving_requested": true, "pid": sample.PID, "id": entry.ID}, nil
+	}
+	if err := watchShelfAction(dir, "save", "", shelfReviewJSON(sample)); err != nil {
+		return nil, err
+	}
+	return map[string]any{"shelved": true, "pid": sample.PID}, nil
 }

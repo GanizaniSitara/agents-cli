@@ -204,9 +204,11 @@ COMMANDS
                  --ask (only stops that need the owner: a question, OWNER:, a prompt, an error)
   feed  text on|off                        include the last screen lines in stop events
                                            (off by default; applies at next watcher start)
-  shelf list|ui                           saved sessions (JSON) / Shelf window
+  shelf list [--all]                      shelved sessions, or all records including history
+  shelf ui                                open Shelf (Show all includes failed attempts)
   shelf resume|cancel ID                  resume a saved session / cancel pending shelving
   shelf remove ID                         remove a shelf entry and keep its conversation
+  shelf retry ID                          finish shelving after the agent exited and its host stayed open
   park|unpark self|<ref>                  set parking without closing the session
   shelve self|<ref>                       save and close immediately
   watch start|run [--monitor N] [--stable 2s]

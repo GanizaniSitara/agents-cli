@@ -21,10 +21,6 @@ func watchShelfOwner() uintptr {
 	return h
 }
 
-func watchShelfMessage(text string, confirm bool) bool {
-	return watchShelfOwnedMessage(watchShelfOwner(), text, confirm)
-}
-
 func watchShelfOwnedMessage(owner uintptr, text string, confirm bool) bool {
 	flags := uintptr(0x40000 | 0x10000)
 	if confirm {
@@ -37,21 +33,13 @@ func watchShelfOwnedMessage(owner uintptr, text string, confirm bool) bool {
 }
 
 func watchShelfReview(dir string, s watchSample) error {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
 	if err := shelfSource(s); err != nil {
-		watchShelfMessage(err.Error(), false)
 		return err
 	}
 	if s.Tool != "claude" && s.Tool != "codex" {
-		watchShelfMessage(fmt.Sprintf("Verified shelving is not yet available for %s. This session will stay open.", s.Tool), false)
-		return nil
+		return fmt.Errorf("Verified shelving is not yet available for %s; window left open", s.Tool)
 	}
-	err := watchShelfAction(dir, "save", "", shelfReviewJSON(s))
-	if err != nil {
-		watchShelfMessage(err.Error(), false)
-	}
-	return err
+	return watchShelfAction(dir, "save", "", shelfReviewJSON(s))
 }
 
 // A confirmation may wait for its owner indefinitely; the subsequent disk,
@@ -104,10 +92,14 @@ func watchShelfHelper(ctx context.Context, dir, action, input string) error {
 }
 
 func watchShelfVisible(entries []shelfEntry, filter string) []shelfEntry {
-	var rows []shelfEntry
+	return shelfRows(entries, filter, false)
+}
+
+func shelfRows(entries []shelfEntry, filter string, all bool) []shelfEntry {
+	rows := make([]shelfEntry, 0)
 	filter = strings.ToLower(strings.TrimSpace(filter))
 	for _, e := range entries {
-		if e.State == "completed" || e.State == "cancelled" {
+		if !all && e.State != "shelved" {
 			continue
 		}
 		if filter == "" || strings.Contains(strings.ToLower(e.Name+" "+e.Tool+" "+e.Directory), filter) {
@@ -130,7 +122,37 @@ func watchShelfDialog(dir string, show bool) error {
 	var lastShelfTime time.Time
 	var lastShelfSize int64
 	var resume, remove, cancelPending, closeButton uintptr
+	listHeight := 0
+	layout := func(count int) {
+		if closeButton == 0 {
+			return
+		}
+		itemHeight, _, _ := watchUser.NewProc("SendMessageW").Call(list, 0x1a1, 0, 0) // LB_GETITEMHEIGHT
+		if int32(itemHeight) <= 0 {
+			return
+		}
+		height := max(164, min(count, 20)*int(itemHeight)+2)
+		if height == listHeight {
+			return
+		}
+		delta := uintptr(height - 164)
+		position := watchUser.NewProc("SetWindowPos")
+		if listHeight == 0 {
+			pos := watchNameDialogOrigin(520, int32(350+delta))
+			position.Call(window, 0, uintptr(pos.X), uintptr(pos.Y), 520, 350+delta, 0x14)
+		} else {
+			position.Call(window, 0, 0, 0, 520, 350+delta, 0x16)
+		}
+		listHeight = height
+		position.Call(list, 0, 0, 0, 480, uintptr(height), 0x16)
+		position.Call(status, 0, 12, 234+delta, 0, 0, 0x15)
+		for i, h := range []uintptr{remove, resume, cancelPending, closeButton} {
+			x := []uintptr{62, 172, 282, 402}[i]
+			position.Call(h, 0, x, 278+delta, 0, 0, 0x15)
+		}
+	}
 	busy := false
+	showAll := false
 	resuming := false
 	result := make(chan error, 1)
 	setText := func(h uintptr, text string) {
@@ -155,7 +177,8 @@ func watchShelfDialog(dir string, show bool) error {
 			lastShelfTime = info.ModTime()
 			lastShelfSize = info.Size()
 		}
-		rows = watchShelfVisible(entries, windows.UTF16ToString(filter[:]))
+		rows = shelfRows(entries, windows.UTF16ToString(filter[:]), showAll)
+		layout(len(rows))
 		watchUser.NewProc("SendMessageW").Call(list, 0x184, 0, 0) // LB_RESETCONTENT
 		for _, e := range rows {
 			text := fmt.Sprintf("%s  |  %s  |  %s  |  %s", e.Name, e.Tool, e.State, e.Saved.Local().Format("02 Jan 15:04"))
@@ -189,6 +212,11 @@ func watchShelfDialog(dir string, show bool) error {
 			}
 		case 0x111:
 			id := wp & 0xffff
+			if id == 12 && wp>>16 == 0 {
+				showAll = !showAll
+				refresh()
+				return 0
+			}
 			if id == 11 && wp>>16 == 2 { // LBN_DBLCLK
 				id = 1
 			}
@@ -295,7 +323,8 @@ func watchShelfDialog(dir string, show bool) error {
 		return h
 	}
 	create("STATIC", "Search name, agent or project:", 0, 12, 10, 480, 20, 0)
-	edit = create("EDIT", "", 0x00810080, 12, 32, 480, 26, 10)
+	edit = create("EDIT", "", 0x00810080, 12, 32, 380, 26, 10)
+	create("BUTTON", "Show all", 0x10003, 400, 32, 92, 26, 12)
 	list = create("LISTBOX", "", 0x00a10001, 12, 66, 480, 164, 11)
 	status = create("STATIC", "Select a saved session to resume. Pending shelving can be cancelled.", 0, 12, 234, 480, 40, 0)
 	resume = create("BUTTON", "Resume", 0x10001, 172, 278, 100, 28, 1)

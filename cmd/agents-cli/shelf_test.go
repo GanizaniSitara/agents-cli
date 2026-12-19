@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -93,6 +94,21 @@ func TestShelfDuplicateResumeDoesNotLaunch(t *testing.T) {
 	}
 }
 
+func TestShelfTabbedStatus(t *testing.T) {
+	const id = "01a2882d-d313-7eb1-b36b-e36b0a0bddbf"
+	lines := []string{"Session: " + id, ">_ Session status   v0.177", " Overview   Configuration   Session", "Model: test", "←/→ tabs · esc close", ""}
+	if panel := shelfStatusPanel(lines); panel == nil || shelfStatusID(panel) != "" {
+		t.Fatal("overview must exclude transcript identity")
+	}
+	lines[3] = "Session: " + id
+	if shelfStatusID(shelfStatusPanel(lines)) != id {
+		t.Fatal("missing session-tab identity")
+	}
+	if shelfStatusPanel(append(lines, "› Ask Codex to do anything")) != nil {
+		t.Fatal("historical panel considered open")
+	}
+}
+
 func TestShelfStatusIdentityAndSearch(t *testing.T) {
 	t.Setenv("USERNAME", "test-user")
 	if got := watchShortName("Mail | test-user"); got != "Mail" {
@@ -165,6 +181,64 @@ func TestShelfHostExitNeverAppendsToDraft(t *testing.T) {
 			t.Fatal("host draft or unknown prompt accepted")
 		}
 	}
+	for _, screen := range []peekResult{
+		{
+			CursorRow:    2,
+			CursorPrefix: `C:\Users\admin>`,
+			Lines: []string{
+				"  5h limit:            [████░░░░░░░░░░░░░░░░] 21% left (resets 23:56)",
+				`C:\Users\admin>        [██████████████░░░░░░] 72% left (resets 07:12 on 21 Dec)`,
+				"",
+				"  ←/→ tabs · ↑/↓/j/k select · c copy all · u usage settings · esc close",
+			},
+		},
+		{
+			CursorRow:    2,
+			CursorPrefix: `C:\Users\admin>`,
+			Lines: []string{
+				"[session ended - window kept alive]─────",
+				`C:\Users\admin>Opus 5.5 | ctx 68% left`,
+				"⏵⏵ bypass permissions on · 2 shells",
+			},
+		},
+	} {
+		if !shelfPromptEmpty(&screen, `C:\Users\admin\`) {
+			t.Fatalf("stale TUI debris blocked empty host prompt: %+v", screen)
+		}
+	}
+	for _, screen := range []peekResult{
+		{CursorRow: 1, CursorPrefix: `C:\Users\admin>dir`, Lines: []string{`C:\Users\admin>dir`}},
+		{CursorRow: 1, CursorPrefix: `C:\Users\admin> `, Lines: []string{`C:\Users\admin>`}},
+		{CursorRow: 2, CursorPrefix: "", Lines: []string{`C:\Users\admin>`, ""}},
+	} {
+		if shelfPromptEmpty(&screen, `C:\Users\admin`) {
+			t.Fatalf("accepted non-empty or unready host prompt: %+v", screen)
+		}
+	}
+}
+
+func TestShelfKeepaliveShellAndClaudeSuggestionIdle(t *testing.T) {
+	for _, okCmd := range []string{`cmd /k`, `cmd  /k`, `"C:\WINDOWS\System32\cmd.exe" /d /k`, `cmd.exe`} {
+		if !shelfKeepaliveCmd(okCmd) {
+			t.Fatalf("rejected bare keepalive cmd %q", okCmd)
+		}
+	}
+	for _, badCmd := range []string{`cmd /c build.bat`, `cmd /k server.bat`, `powershell.exe`, ``} {
+		if shelfKeepaliveCmd(badCmd) {
+			t.Fatalf("accepted command-running shell %q", badCmd)
+		}
+	}
+	suggestion := &peekResult{
+		Lines:            []string{"──── old ─", "❯\u00a0suggested follow-up", "────", "auto mode on"},
+		ComposerStartRow: 2,
+	}
+	if !shelfIdle(watchSample{Session: Session{Tool: "claude"}}, suggestion) {
+		t.Fatal("Claude follow-up suggestion treated as unsaved draft")
+	}
+	suggestion.ComposerStartRow = 0
+	if shelfIdle(watchSample{Session: Session{Tool: "claude"}}, suggestion) {
+		t.Fatal("Claude draft with unknown caret treated as idle")
+	}
 }
 
 func TestWatchRowMenuParkUnparkNative(t *testing.T) {
@@ -190,7 +264,13 @@ func TestWatchRowMenuParkUnparkNative(t *testing.T) {
 
 func TestShelfNativeSearchAndCloseWithoutFocusChange(t *testing.T) {
 	dir := t.TempDir()
-	if err := shelfStore(dir, shelfEntry{ID: "saved", Name: "Mail", Tool: "codex", State: "shelved"}); err != nil {
+	if err := shelfUpdate(dir, func(entries *[]shelfEntry) error {
+		for i := 0; i < 25; i++ {
+			id := strconv.Itoa(i)
+			*entries = append(*entries, shelfEntry{ID: id, Name: "Mail " + id, Tool: "codex", State: "shelved"})
+		}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	foreground, _, _ := watchUser.NewProc("GetForegroundWindow").Call()
@@ -203,11 +283,21 @@ func TestShelfNativeSearchAndCloseWithoutFocusChange(t *testing.T) {
 			if h != 0 && watchWindowPID(h) == uint32(os.Getpid()) && watchDialogItem(h, 3) != 0 {
 				list := watchDialogItem(h, 11)
 				count, _, _ := watchUser.NewProc("SendMessageW").Call(list, 0x18b, 0, 0)
-				if count != 1 {
+				if count != 25 {
 					time.Sleep(10 * time.Millisecond)
 					continue
 				}
 				edit := watchDialogItem(h, 10)
+				var client watchRect
+				watchUser.NewProc("GetClientRect").Call(list, uintptr(unsafe.Pointer(&client)))
+				item, _, _ := watchUser.NewProc("SendMessageW").Call(list, 0x1a1, 0, 0)
+				if item == 0 || int(client.Bottom)/int(item) != 20 {
+					t.Errorf("list height %d for row height %d, want 20 rows", client.Bottom, item)
+				}
+				watchUser.NewProc("SendMessageW").Call(list, 0x197, 5, 0) // LB_SETTOPINDEX
+				if top, _, _ := watchUser.NewProc("SendMessageW").Call(list, 0x18e, 0, 0); top != 5 {
+					t.Errorf("could not scroll to final row: top index %d", top)
+				}
 				watchUser.NewProc("SetWindowTextW").Call(edit, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("missing"))))
 				watchUser.NewProc("SendMessageW").Call(h, 0x111, 10|(0x300<<16), edit)
 				count, _, _ = watchUser.NewProc("SendMessageW").Call(list, 0x18b, 0, 0)
@@ -232,7 +322,7 @@ func TestShelfNativeSearchAndCloseWithoutFocusChange(t *testing.T) {
 func TestShelfRemoveOnlySelectedEntry(t *testing.T) {
 	dir := t.TempDir()
 	err := shelfUpdate(dir, func(entries *[]shelfEntry) error {
-		*entries = []shelfEntry{{ID: "saved", State: "resumed"}, {ID: "busy", State: "preparing"}}
+		*entries = []shelfEntry{{ID: "saved", State: "window-open"}, {ID: "busy", State: "preparing"}}
 		return nil
 	})
 	if err != nil {
@@ -241,7 +331,7 @@ func TestShelfRemoveOnlySelectedEntry(t *testing.T) {
 	if err := cmdShelf([]string{"remove", "busy", "--state-dir", dir}); err == nil {
 		t.Fatal("removed entry during shelving")
 	}
-	if err := cmdShelf([]string{"remove", "saved", "--state-dir", dir}); err != nil {
+	if err := cmdShelf([]string{"clear", "saved", "--state-dir", dir}); err != nil {
 		t.Fatal(err)
 	}
 	entries, err := shelfRead(dir)
@@ -256,5 +346,40 @@ func TestShelfSendAcceptsOnlyShelfCommands(t *testing.T) {
 		if err := cmdShelfSend(args); err == nil || !strings.HasPrefix(err.Error(), "usage:") {
 			t.Fatalf("%q accepted: %v", args, err)
 		}
+	}
+}
+func TestShelfManualResumeAndHistory(t *testing.T) {
+	pid := uint32(os.Getpid())
+	live := map[shelfLiveKey]shelfLiveProcess{shelfIdentity("codex", "B", "thread"): {pid, startTime(pid).Format(time.RFC3339Nano)}}
+	entries := []shelfEntry{
+		{Tool: "codex", Conversation: "thread", State: "shelved", Env: []string{"CODEX_HOME=B"}},
+		{Tool: "codex", Conversation: "thread", State: "shelved", Env: []string{"CODEX_HOME=A"}},
+		{State: "window-open"}, {State: "cancelled"}, {State: "pending"},
+	}
+	if !reconcileShelved(entries, live) || entries[0].ResumedPID != pid || entries[0].State != "resumed" || reconcileShelved(entries, live) {
+		t.Fatalf("manual resume was not recorded exactly once: %+v", entries[0])
+	}
+	if rows := watchShelfVisible(entries, ""); len(rows) != 1 || rows[0].Env[0] != "CODEX_HOME=A" {
+		t.Fatalf("wrong default shelf: %+v", rows)
+	}
+	if len(shelfRows(entries, "", true)) != len(entries) {
+		t.Fatal("history lost a record")
+	}
+}
+func TestShelfInterruptedStartup(t *testing.T) {
+	pid := uint32(os.Getpid())
+	process := shelfLiveProcess{pid, startTime(pid).Format(time.RFC3339Nano)}
+	entry := shelfEntry{State: "starting", Conversation: shelfFixtureID, ResumedPID: pid, ResumedStart: process.started}
+	rows := []shelfEntry{entry}
+	if reconcileShelfStarts(rows, nil, nil) || rows[0].State != "starting" {
+		t.Fatal("process creation alone confirmed startup")
+	}
+	rows[0].ResumedStart = "old generation"
+	if !reconcileShelfStarts(rows, nil, nil) || len(watchShelfVisible(rows, "")) != 1 || rows[0].Conversation != shelfFixtureID {
+		t.Fatal("failed startup lost the saved conversation")
+	}
+	rows[0] = entry
+	if !reconcileShelfStarts(rows, nil, map[shelfLiveProcess]bool{process: true}) || rows[0].State != "resumed" {
+		t.Fatal("ready session did not complete startup")
 	}
 }

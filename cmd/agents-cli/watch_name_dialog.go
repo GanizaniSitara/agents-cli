@@ -12,7 +12,7 @@ import (
 // the watcher thread. Nothing is shown until the owner clicks "rename".
 func watchNameDialogPosition(anchor, area watchRect, width, height int32) watchPoint {
 	p := watchPoint{anchor.Left, anchor.Top}
-	return watchPanelPosition(area, width, height, &p)
+	return watchDialogPosition(area, width, height, &p)
 }
 
 func watchNameDialogOrigin(width, height int32) watchPoint {
@@ -32,7 +32,7 @@ func watchNameDialogOrigin(width, height int32) watchPoint {
 			}
 		}
 	}
-	return watchPanelPosition(selectWatchMonitor(watchMonitors(), "").Work, width, height, nil)
+	return watchDialogPosition(selectWatchMonitor(watchMonitors(), "").Work, width, height, nil)
 }
 
 func watchNameDialog(review watchNameReview, show bool) watchNameReview {

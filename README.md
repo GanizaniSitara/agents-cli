@@ -177,6 +177,8 @@ Codex; other providers stay open. Continuing with a different agent is deferred.
 ```text
 agents-cli shelf ui
 agents-cli shelf list
+agents-cli shelf list --all
+agents-cli shelf clear ID
 agents-cli shelf resume ENTRY_ID
 agents-cli shelf cancel ENTRY_ID
 agents-cli park self

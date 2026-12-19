@@ -114,3 +114,23 @@ func TestGuessStateLiveScreens(t *testing.T) {
 		t.Errorf("cmd prompt -> %s", s)
 	}
 }
+func TestClaudeEndedHostOverridesStaleSpinner(t *testing.T) {
+	spinner := "· Blanching… (9m 6s · ↓ 4.0k tokens)"
+	for _, tc := range []struct {
+		lines []string
+		want  string
+	}{
+		{[]string{spinner, "❯", "[session ended - window kept alive]─────", `C:\Users\admin>Opus 5.5 | ctx 68% left`, "⏵⏵ bypass permissions on · 2 shells"}, "ended"},
+		{[]string{spinner, `C:\Users\admin>`, ""}, "ended"},
+		{[]string{"[session ended - window kept alive]", `C:\Users\admin>`, spinner}, "busy"},
+		{[]string{spinner, `C:\Users\admin>dir`}, "busy"},
+	} {
+		if got := guessState("claude", tc.lines); got != tc.want {
+			t.Errorf("%q: got %s, want %s", tc.lines, got, tc.want)
+		} else if got == "ended" {
+			if phase, _ := watchPhase("claude", tc.lines, got); phase != "ended" {
+				t.Errorf("watcher phase %s", phase)
+			}
+		}
+	}
+}

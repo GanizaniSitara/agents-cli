@@ -125,7 +125,19 @@ func watchPanel(a *watchApp) error {
 			case <-terminalContext.Done():
 				return
 			case request := <-shelfRequests:
-				_ = watchShelfHelper(terminalContext, a.dir, request.action, request.input)
+				var err error
+				if request.action == "ui" {
+					err = watchShelfHelper(terminalContext, a.dir, request.action, request.input)
+				} else {
+					err = watchShelfAction(a.dir, request.action, "", request.input)
+				}
+				a.mu.Lock()
+				if err != nil {
+					a.shelfProblem = err.Error()
+				} else {
+					a.shelfProblem = ""
+				}
+				a.mu.Unlock()
 				a.refreshShelfPending()
 			}
 		}
@@ -931,6 +943,7 @@ func watchPanel(a *watchApp) error {
 			a.mu.Lock()
 			problem := a.problem
 			problemCode := a.problemCode
+			shelfProblem := a.shelfProblem
 			problemStage := ""
 			if a.lastReaderError != nil {
 				problemStage = a.lastReaderError.Stage
@@ -939,6 +952,9 @@ func watchPanel(a *watchApp) error {
 			if problem != "" {
 				header = watchReaderHeader(problemCode, problemStage)
 				watchGDI.NewProc("SetTextColor").Call(dc, theme.rowColour("error"))
+			}
+			if shelfProblem != "" {
+				header = shelfProblem
 			}
 			if desktopProblem != "" {
 				header = desktopProblem

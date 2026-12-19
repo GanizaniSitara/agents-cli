@@ -15,9 +15,12 @@ func TestWatchSavedPositionAndMonitorRecovery(t *testing.T) {
 	if got := watchPanelPosition(m.Work, 360, 500, s.Position); got != *s.Position {
 		t.Fatalf("saved position moved: %v", got)
 	}
-	// A taller panel stays accessible, even when its old position was near the bottom.
-	if got := watchPanelPosition(m.Work, 360, 900, &watchPoint{-200, 1200}); got != (watchPoint{-360, 580}) {
+	// Adding rows must not pull a saved panel up from the bottom.
+	if got := watchPanelPosition(m.Work, 360, 900, &watchPoint{-200, 1200}); got != (watchPoint{-360, 1200}) {
 		t.Fatalf("bad clamp: %v", got)
+	}
+	if got := watchPanelPosition(m.Work, 360, 900, &watchPoint{-360, 1479}); got.Y != 1480-34 {
+		t.Fatalf("header out of reach: %v", got)
 	}
 	// Removing a monitor recovers the window on the remaining display.
 	m = watchPositionMonitor(monitors[:1], s)

@@ -6,6 +6,7 @@ import (
 )
 
 var claudeChoice = regexp.MustCompile(`(?m)^\s*[>❯›]?\s*[1-9]\.\s+`)
+var claudeCmdPrompt = regexp.MustCompile(`(?i)^[a-z]:\\[^<>]*>$`)
 
 // The composer can contain a queued draft during a running turn. Its text is
 // neither an approval request nor evidence of activity.
@@ -13,6 +14,18 @@ func claudeState(lines []string) string {
 	tail := trimBlankTail(lines)
 	if len(tail) > 24 {
 		tail = tail[len(tail)-24:]
+	}
+	// The host can overwrite just the left side of the old TUI footer.
+	// A later composer or spinner belongs to a new turn in the same console.
+	for i := len(tail) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(tail[i])
+		if strings.HasPrefix(strings.ToLower(line), "[session ended") ||
+			(i == len(tail)-1 && claudeCmdPrompt.MatchString(line)) {
+			return "ended"
+		}
+		if spinnerRe.MatchString(line) || strings.HasPrefix(line, "❯") || strings.HasPrefix(line, ">") {
+			break
+		}
 	}
 	signals := append([]string(nil), tail...)
 	composer := false
