@@ -55,6 +55,10 @@ func watchShelfAction(dir, action, id, input string) error {
 	if id != "" {
 		args = append(args, id)
 	}
+	if action == "resume-with" {
+		args = append(args, input)
+		input = ""
+	}
 	args = append(args, "--state-dir", dir)
 	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Stdin = strings.NewReader(input)
@@ -121,7 +125,7 @@ func watchShelfDialog(dir string, show bool) error {
 	var rows []shelfEntry
 	var lastShelfTime time.Time
 	var lastShelfSize int64
-	var resume, remove, cancelPending, closeButton uintptr
+	var resume, resumeWith, remove, cancelPending, closeButton uintptr
 	listHeight := 0
 	layout := func(count int) {
 		if closeButton == 0 {
@@ -146,8 +150,8 @@ func watchShelfDialog(dir string, show bool) error {
 		listHeight = height
 		position.Call(list, 0, 0, 0, 480, uintptr(height), 0x16)
 		position.Call(status, 0, 12, 234+delta, 0, 0, 0x15)
-		for i, h := range []uintptr{remove, resume, cancelPending, closeButton} {
-			x := []uintptr{62, 172, 282, 402}[i]
+		for i, h := range []uintptr{resume, resumeWith, remove, cancelPending, closeButton} {
+			x := []uintptr{12, 94, 209, 290, 410}[i]
 			position.Call(h, 0, x, 278+delta, 0, 0, 0x15)
 		}
 	}
@@ -245,17 +249,39 @@ func watchShelfDialog(dir string, show bool) error {
 				}
 				return 0
 			}
-			if (id == 1 || id == 3 || id == 4) && !busy {
+			if (id == 1 || id == 3 || id == 4 || id == 5) && !busy {
 				index, _, _ := watchUser.NewProc("SendMessageW").Call(list, 0x188, 0, 0)
 				if index >= uintptr(len(rows)) {
 					return 0
 				}
 				entry := rows[index]
+				target := "codex"
+				if entry.Tool == "codex" {
+					target = "claude"
+				}
+				if id == 5 {
+					if entry.State != "shelved" {
+						setText(status, "Select a shelved conversation.")
+						return 0
+					}
+					menu, _, _ := watchUser.NewProc("CreatePopupMenu").Call()
+					if menu == 0 {
+						return 0
+					}
+					watchUser.NewProc("AppendMenuW").Call(menu, 0, 1, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Open in "+target))))
+					var rect watchRect
+					watchUser.NewProc("GetWindowRect").Call(resumeWith, uintptr(unsafe.Pointer(&rect)))
+					selected, _, _ := watchUser.NewProc("TrackPopupMenu").Call(menu, 0x102, uintptr(rect.Left), uintptr(rect.Bottom), 0, hwnd, 0)
+					watchUser.NewProc("DestroyMenu").Call(menu)
+					if selected != 1 {
+						return 0
+					}
+				}
 				if id == 4 && !watchShelfOwnedMessage(hwnd, "Remove "+entry.Name+" from the shelf? Its conversation history will be kept.", true) {
 					return 0
 				}
 				busy = true
-				resuming = id == 1
+				resuming = id == 1 || id == 5
 				for _, control := range []uintptr{edit, list, resume, remove, cancelPending, closeButton} {
 					watchUser.NewProc("EnableWindow").Call(control, 0)
 				}
@@ -269,7 +295,9 @@ func watchShelfDialog(dir string, show bool) error {
 				}
 				go func() {
 					var err error
-					if id == 4 {
+					if id == 5 {
+						err = watchShelfAction(dir, "resume-with", entry.ID, target)
+					} else if id == 4 {
 						err = watchShelfAction(dir, "remove", entry.ID, "")
 					} else if id == 3 {
 						err = watchShelfAction(dir, "cancel", entry.ID, "")
@@ -327,10 +355,11 @@ func watchShelfDialog(dir string, show bool) error {
 	create("BUTTON", "Show all", 0x10003, 400, 32, 92, 26, 12)
 	list = create("LISTBOX", "", 0x00a10001, 12, 66, 480, 164, 11)
 	status = create("STATIC", "Select a saved session to resume. Pending shelving can be cancelled.", 0, 12, 234, 480, 40, 0)
-	resume = create("BUTTON", "Resume", 0x10001, 172, 278, 100, 28, 1)
-	remove = create("BUTTON", "Remove", 0x10000, 62, 278, 100, 28, 4)
-	cancelPending = create("BUTTON", "Cancel pending", 0x10000, 282, 278, 110, 28, 3)
-	closeButton = create("BUTTON", "Close", 0x10000, 402, 278, 90, 28, 2)
+	resume = create("BUTTON", "Resume", 0x10001, 12, 278, 78, 28, 1)
+	resumeWith = create("BUTTON", "Resume with…", 0x10000, 94, 278, 111, 28, 5)
+	remove = create("BUTTON", "Remove", 0x10000, 209, 278, 77, 28, 4)
+	cancelPending = create("BUTTON", "Cancel pending", 0x10000, 290, 278, 116, 28, 3)
+	closeButton = create("BUTTON", "Close", 0x10000, 410, 278, 82, 28, 2)
 	refresh()
 	watchUser.NewProc("SetTimer").Call(window, 1, 2000, 0)
 	if show {
