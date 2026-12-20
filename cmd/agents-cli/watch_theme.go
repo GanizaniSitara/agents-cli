@@ -19,7 +19,7 @@ type watchTheme struct {
 }
 
 func defaultWatchTheme() watchTheme {
-	return watchTheme{Idle: "#54B7FF", Waiting: "#FFC247", Finished: "#88C58E", Error: "#ED7373", Working: "#D4D9DE", Metadata: "#9299A1", Background: "#20252B"}
+	return watchTheme{Idle: "#54B7FF", Waiting: "#FFC247", Finished: "#FFC247", Error: "#ED7373", Working: "#D4D9DE", Metadata: "#9299A1", Background: "#20252B"}
 }
 
 func loadWatchTheme(dir string) watchTheme {
@@ -31,6 +31,9 @@ func loadWatchTheme(dir string) watchTheme {
 			// Upgrade the former default shades; preserve custom palette values.
 			if candidate.Waiting == "#E3AD55" {
 				candidate.Waiting = theme.Waiting
+			}
+			if candidate.Finished == "#88C58E" || candidate.Finished == "#E3AD55" {
+				candidate.Finished = theme.Finished
 			}
 			if candidate.Working == "#81878F" {
 				candidate.Working = theme.Working
