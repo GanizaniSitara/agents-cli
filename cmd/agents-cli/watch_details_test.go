@@ -121,7 +121,10 @@ func TestWatchFixedStateColours(t *testing.T) {
 	}
 	theme := loadWatchTheme(dir)
 	seen := map[uintptr]string{}
-	for _, phase := range []string{"waiting", "error", "finished", "working", "idle"} {
+	if theme.Waiting != "#FFC247" || theme.rowColour("finished") != theme.rowColour("waiting") {
+		t.Fatal("waiting and finished must share the bright yellow")
+	}
+	for _, phase := range []string{"waiting", "error", "working", "idle"} {
 		colour := theme.rowColour(phase)
 		if previous, ok := seen[colour]; ok {
 			t.Fatalf("%s shares colour with %s", phase, previous)
