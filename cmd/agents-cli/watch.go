@@ -524,6 +524,13 @@ func watchWorker(afterPID, cooldownPID uint32, dir string) error {
 			sample.WindowPID = watchWindowPID(hwnd)
 			sample.WindowStarted = startTime(sample.WindowPID).Format(time.RFC3339Nano)
 			sample.NamingAgentStarted = startTime(s.AgentPID).Format(time.RFC3339Nano)
+			if s.Tool == "claude" || s.Tool == "codex" || s.Tool == "vibe" {
+				if previous.sample.AgentPID == s.AgentPID && previous.sample.NamingAgentStarted == sample.NamingAgentStarted && previous.sample.SessionID == s.SessionID && previous.sample.ThreadID == s.ThreadID && previous.sample.Title == s.Title && previous.readAt.Truncate(15*time.Second) == time.Now().Truncate(15*time.Second) {
+					sample.Reopen = previous.sample.Reopen
+				} else {
+					sample.Reopen = captureRecentSession(sample, r.Lines)
+				}
+			}
 			if namingEnabled && time.Since(rootStarted) >= 15*time.Second {
 				if previous.sample.RootStarted == sample.RootStarted && previous.sample.AgentPID == sample.AgentPID && previous.sample.NamingAgentStarted == sample.NamingAgentStarted {
 					sample.SuggestedName = previous.sample.SuggestedName

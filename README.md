@@ -59,8 +59,11 @@ Fixed groups are confirmed needs input, error, finished, working, then
 idle/check or unavailable. Ambiguous idle can never outrank a confirmed input wait.
 Rows keep their place within a group; a session moves only when its group changes,
 joining the end of its new group. New sessions append within their group.
-Click a session to bring its window forward, or × to dismiss its row until the
-next working-to-stopped cycle. The panel grows to fit the stopped rows within the
+Click a session to bring its window forward. Click × to close its dedicated
+console and end the session. Open Recents to recover a closed conversation.
+Vibe uses its saved session ID and original working directory. Older entries
+without a verified ID offer the provider's session browser where available.
+The panel grows to fit the stopped rows within the
 chosen monitor's work area; scroll when they exceed the available height.
 After Hide, a new or changed stopped/unknown status on the current desktop can
 reopen the panel without activation. Age ticks, background-desktop changes and
