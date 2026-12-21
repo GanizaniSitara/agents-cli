@@ -22,18 +22,19 @@ import (
 // `feed --follow` and block on it with `feed wait`, so they can react to other
 // sessions without polling screens or running a model.
 type feedEvent struct {
-	Time      string   `json:"time"`
-	Event     string   `json:"event,omitempty"`
-	PID       uint32   `json:"pid"`
-	Name      string   `json:"name"`
-	Ticket    string   `json:"ticket,omitempty"`
-	Tool      string   `json:"tool,omitempty"`
-	State     string   `json:"state,omitempty"`
-	Phase     string   `json:"phase,omitempty"`
-	WaitingOn string   `json:"waiting_on,omitempty"`
-	Owner     bool     `json:"owner,omitempty"`
-	Ask       bool     `json:"ask,omitempty"`
-	Last      []string `json:"last,omitempty"`
+	Reopen    *recentSession `json:"reopen,omitempty"`
+	Time      string         `json:"time"`
+	Event     string         `json:"event,omitempty"`
+	PID       uint32         `json:"pid"`
+	Name      string         `json:"name"`
+	Ticket    string         `json:"ticket,omitempty"`
+	Tool      string         `json:"tool,omitempty"`
+	State     string         `json:"state,omitempty"`
+	Phase     string         `json:"phase,omitempty"`
+	WaitingOn string         `json:"waiting_on,omitempty"`
+	Owner     bool           `json:"owner,omitempty"`
+	Ask       bool           `json:"ask,omitempty"`
+	Last      []string       `json:"last,omitempty"`
 }
 
 // needsOwner separates a stop that waits on the owner (a question, the
@@ -294,6 +295,15 @@ func cmdFeed(args []string) error {
 	if err != nil || limit < 1 || limit > 1000 {
 		return errors.New("--limit must be between 1 and 1000")
 	}
+	events, err := feedHistory(path, filter, since, limit)
+	if err != nil {
+		return err
+	}
+	emit(map[string]interface{}{"count": len(events), "events": events, "log": path})
+	return nil
+}
+
+func feedHistory(path string, filter feedFilter, since time.Duration, limit int) ([]feedEvent, error) {
 	events := []feedEvent{}
 	for _, name := range []string{feedPreviousPath(path), path} {
 		b, err := os.ReadFile(name)
@@ -301,7 +311,7 @@ func cmdFeed(args []string) error {
 			continue
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, line := range bytes.Split(b, []byte("\n")) {
 			e, ok := filter.decode(line)
@@ -319,8 +329,7 @@ func cmdFeed(args []string) error {
 	if len(events) > limit {
 		events = events[len(events)-limit:]
 	}
-	emit(map[string]interface{}{"count": len(events), "events": events, "log": path})
-	return nil
+	return events, nil
 }
 
 // feedOpen lists what waits on the owner now: each session's newest event,
