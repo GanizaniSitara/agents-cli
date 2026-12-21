@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"syscall"
 	"time"
@@ -16,6 +17,67 @@ import (
 var watchUser = windows.NewLazySystemDLL("user32.dll")
 var watchGDI = windows.NewLazySystemDLL("gdi32.dll")
 var panelThemeDLL = windows.NewLazySystemDLL("uxtheme.dll")
+
+func watchShowRecents(owner uintptr, dir string) {
+	filter := feedFilter{events: map[string]bool{"ended": true}}
+	events, err := feedHistory(filepath.Join(dir, "events.jsonl"), filter, 0, 12)
+	if err != nil {
+		watchShelfOwnedMessage(owner, err.Error(), false)
+		return
+	}
+	menu, _, _ := watchUser.NewProc("CreatePopupMenu").Call()
+	if menu == 0 {
+		return
+	}
+	defer watchUser.NewProc("DestroyMenu").Call(menu)
+	add := func(flags, id uintptr, label string) {
+		watchUser.NewProc("AppendMenuW").Call(menu, flags, id, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(label))))
+	}
+	add(1, 0, "Recents — select a session to reopen")
+	entries, _ := shelfRead(dir)
+	saved := make(map[int]string)
+	for i := len(events) - 1; i >= 0; i-- {
+		e := events[i]
+		stamp := e.Time
+		if at, err := time.Parse(time.RFC3339, stamp); err == nil {
+			stamp = at.Local().Format("02 Jan 15:04")
+		}
+		name := firstNonEmpty(e.Name, e.Ticket, fmt.Sprintf("PID %d", e.PID))
+		label := fmt.Sprintf("%s    %s    %s", stamp, name, e.Tool)
+		saved[i] = recentShelfMatch(e, entries)
+		var flags uintptr
+		if e.Reopen == nil && saved[i] == "" {
+			switch e.Tool {
+			case "codex", "claude", "vibe", "copilot", "opencode", "agy":
+				label += "  — find on disk…"
+			default:
+				flags = 1
+				label += "  — unsupported harness"
+			}
+		}
+		add(flags, uintptr(i+1), label)
+	}
+	if len(events) == 0 {
+		add(1, 0, "No recently closed sessions.")
+	}
+	point := watchPoint{96, 34}
+	watchUser.NewProc("ClientToScreen").Call(owner, uintptr(unsafe.Pointer(&point)))
+	selected, _, _ := watchUser.NewProc("TrackPopupMenu").Call(menu, 0x102, uintptr(point.X), uintptr(point.Y), 0, owner, 0)
+	if selected == 0 || selected > uintptr(len(events)) {
+		return
+	}
+	i := int(selected) - 1
+	if saved[i] != "" {
+		err = shelfResume(dir, saved[i])
+	} else if events[i].Reopen == nil {
+		err = recentFromDisk(owner, dir, events[i])
+	} else {
+		err = reopenRecent(dir, events[i])
+	}
+	if err != nil {
+		watchShelfOwnedMessage(owner, err.Error(), false)
+	}
+}
 
 const watchRowHeight = 56
 const watchSettingsRowHeight = 36
@@ -738,7 +800,7 @@ func watchPanel(a *watchApp) error {
 			return 0
 		case 0x201: // WM_LBUTTONDOWN: select the last fully painted target
 			x, y := int32(int16(lp)), int32(int16(lp>>16))
-			if x >= 0 && x < 130 && y >= 0 && y < 34 {
+			if x >= 0 && x < 96 && y >= 0 && y < 34 {
 				dragging = true
 				dragOffset = watchPoint{x, y}
 				lastDragCursor = dragOffset
@@ -810,8 +872,12 @@ func watchPanel(a *watchApp) error {
 					watchUser.NewProc("ShowWindow").Call(window, 0)
 					return 0
 				}
-				if x >= 130 && x < 168 {
-					watchRequestExit(window)
+				if x >= 96 && x < 168 {
+					if !popupOpen {
+						popupOpen = true
+						watchShowRecents(window, a.dir)
+						popupOpen = false
+					}
 					return 0
 				}
 				if x >= 168 && x < 245 {
@@ -889,14 +955,13 @@ func watchPanel(a *watchApp) error {
 					a.logClick(p, releaseY, state, "park-toggled", false, false)
 					return 0
 				}
-				a.mu.Lock()
-				a.tracker.dismiss(row.Sample.PID)
-				a.save()
-				rows, summaries = watchPanelLayout(a.tracker.panelRows(), currentDesktop, desktops, settings.includedDesktops())
-				a.mu.Unlock()
-				watchFlash(row.Sample.HWND, false)
-				a.logClick(p, releaseY, state, "dismissed", false, false)
-				resize()
+				// Let normal exit detection remove the row and record the closed session.
+				if err := watchCloseSession(row.Sample); err != nil {
+					desktopProblem = fmt.Sprintf("Could not close window: %v", err)
+					a.logClick(p, releaseY, state, "close-failed", false, false)
+					return 0
+				}
+				a.logClick(p, releaseY, state, "close-requested", false, false)
 				return 0
 			}
 			doubleTime, _, _ := watchUser.NewProc("GetDoubleClickTime").Call()
@@ -946,9 +1011,9 @@ func watchPanel(a *watchApp) error {
 			watchGDI.NewProc("SetTextColor").Call(dc, 0xf2f0ed)
 			font, _, _ := watchGDI.NewProc("GetStockObject").Call(17)
 			old, _, _ := watchGDI.NewProc("SelectObject").Call(dc, font)
-			header := fmt.Sprintf("Agents | %d stopped", stoppedCount)
+			header := "Agents"
 			if unknownCount > 0 {
-				header = fmt.Sprintf("%d stopped | %d unknown", stoppedCount, unknownCount)
+				header = fmt.Sprintf("%d unknown", unknownCount)
 			}
 			a.mu.Lock()
 			problem := a.problem
@@ -969,8 +1034,8 @@ func watchPanel(a *watchApp) error {
 			if desktopProblem != "" {
 				header = desktopProblem
 			}
-			watchText(dc, header, 12, 8, 128, 30)
-			watchText(dc, "Exit", 132, 8, 166, 30)
+			watchText(dc, header, 12, 8, 94, 30)
+			watchText(dc, "Recents", 100, 8, 166, 30)
 			watchText(dc, "Shelf", 170, 8, 211, 30)
 			watchShelfBadge(dc, a.shelfCount.Load())
 			watchGDI.NewProc("SetTextColor").Call(dc, 0xf2f0ed)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -146,13 +147,30 @@ func cmdStop(args []string) error {
 	if confirm != strconv.FormatUint(uint64(s.PID), 10) {
 		return fmt.Errorf("--confirm %s does not match the resolved session pid %d; nothing stopped", confirm, s.PID)
 	}
+	rec, err := stopSessionTree(*s, procs)
+	if err != nil {
+		return err
+	}
+	logErr := logStop(rec)
+	out := map[string]interface{}{"stopped": rec, "log": stopsPath()}
+	if logErr != nil {
+		out["log_error"] = logErr.Error()
+	}
+	emit(out)
+	if rec.Result == "failed" {
+		return errors.New("no process could be terminated")
+	}
+	return nil
+}
+
+func stopSessionTree(s Session, procs procMap) (stopRecord, error) {
 	self := uint32(windows.GetCurrentProcessId())
 	if s.PID == procs.selfRoot() || s.PID == self {
-		return errors.New("refusing to stop the caller's own session")
+		return stopRecord{}, errors.New("refusing to stop the caller's own session")
 	}
 	for _, d := range procs.descendants(s.PID) {
 		if d == self {
-			return errors.New("refusing to stop the caller's own session")
+			return stopRecord{}, errors.New("refusing to stop the caller's own session")
 		}
 	}
 
@@ -179,14 +197,30 @@ func cmdStop(args []string) error {
 	default:
 		rec.Result = "partial"
 	}
-	logErr := logStop(rec)
-	out := map[string]interface{}{"stopped": rec, "log": stopsPath()}
-	if logErr != nil {
-		out["log_error"] = logErr.Error()
+	return rec, nil
+}
+
+func watchCloseSession(s watchSample) error {
+	procs, err := snapshot()
+	if err != nil {
+		return err
 	}
-	emit(out)
-	if rec.Result == "failed" {
-		return errors.New("no process could be terminated")
+	if problem := watchTargetProblem(s, watchReadTarget(s)); problem != "" {
+		return errors.New(problem)
+	}
+	if s.Variant == "wsl" {
+		return errors.New("WSL sessions support discovery and reading only")
+	}
+	if s.PID != s.AgentPID && !slices.Contains(procs.descendants(s.PID), s.AgentPID) {
+		return errors.New("Session process changed")
+	}
+	rec, err := stopSessionTree(s.Session, procs)
+	if err != nil {
+		return err
+	}
+	_ = logStop(rec)
+	if isAlive(s.PID) && !slices.Contains(rec.Killed, s.PID) {
+		return fmt.Errorf("Could not close session: %v", rec.Failed)
 	}
 	return nil
 }
