@@ -852,7 +852,7 @@ func shelfResume(dir, id string) error {
 		if shelfSourceAlive(*e) {
 			return errors.New("Session is already open; no duplicate was started")
 		}
-		if e.Tool != "claude" && e.Tool != "codex" {
+		if e.Tool != "claude" && e.Tool != "codex" && e.Tool != "vibe" {
 			return errors.New("Unsupported resume provider")
 		}
 		// Recover an earlier spawn if saving its PID failed or the helper died.
@@ -892,7 +892,7 @@ func shelfResume(dir, id string) error {
 		}
 		for _, v := range e.Env {
 			key, _, ok := strings.Cut(v, "=")
-			if !ok || (key != "CODEX_HOME" && key != "CLAUDE_CONFIG_DIR") {
+			if !ok || (key != "CODEX_HOME" && key != "CLAUDE_CONFIG_DIR" && !(key == "VIBE_HOME" && e.Tool == "vibe")) {
 				return errors.New("Invalid saved profile")
 			}
 			for i := len(cmd.Env) - 1; i >= 0; i-- {
