@@ -24,7 +24,7 @@ func TestMasterVibePermissionLifetime(t *testing.T) {
 	f.ready = true
 	e := watchEntry{Attention: true, Stopped: true, Sample: watchSample{Session: Session{PID: 12, Tool: "vibe", State: "prompt"}, Phase: "waiting", MasterPrompt: key}}
 	now := time.Now()
-	observe := func(seconds int) { f.observeAt(e, lines, false, now.Add(time.Duration(seconds)*time.Second)) }
+	observe := func(seconds int) { f.observeAt(e, lines, now.Add(time.Duration(seconds)*time.Second)) }
 	observe(0)
 	observe(1)
 	if f.next != 0 {
@@ -38,7 +38,7 @@ func TestMasterVibePermissionLifetime(t *testing.T) {
 	lines[2] = "│ uv tool update │"
 	e.Sample.MasterPrompt = vibePermissionKey(lines)
 	observe(5)
-	if _, err := f.claim(12, 1); err == nil {
+	if err := f.claim(12, 1, acceptMasterStop); err == nil {
 		t.Fatal("old command reply accepted")
 	}
 	observe(8)
@@ -85,5 +85,49 @@ func TestMasterScannedIdentity(t *testing.T) {
 	}
 	if mirrorCompletion([]string{"Worked for 1m • 08:32", "› Ask Codex"}) == "" || mirrorCompletion([]string{"Working (2m)"}) != "" {
 		t.Fatal("mirror completion")
+	}
+}
+
+func TestMultiDayRolloutIdentity(t *testing.T) {
+	const id = "11111111-1111-4111-8111-111111111111"
+	const answer = "The worker verified every window and checked each individual receipt."
+	now := time.Date(2026, 11, 21, 12, 0, 0, 0, time.Local)
+	for _, offset := range []int{-12, -1} {
+		home := t.TempDir()
+		var index []byte
+		for _, day := range []int{-30, -12, -12} {
+			entry, err := json.Marshal(map[string]any{"id": id, "thread_name": "worker", "updated_at": now.AddDate(0, 0, day)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			index = append(append(index, entry...), '\n')
+		}
+		if err := os.WriteFile(filepath.Join(home, "session_index.jsonl"), index, 0600); err != nil {
+			t.Fatal(err)
+		}
+		writeTurn := func(day int, kind string, at time.Time) {
+			t.Helper()
+			dir := filepath.Join(home, "sessions", now.AddDate(0, 0, day).Format("2006/01/02"))
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			b, err := json.Marshal(map[string]any{"type": "event_msg", "timestamp": at, "payload": map[string]string{"type": kind, "last_agent_message": answer}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(filepath.Join(dir, "rollout-example-"+id+".jsonl"), b, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeTurn(-30, "task_started", now.Add(-time.Hour))
+		writeTurn(offset, "task_complete", now.Add(-time.Minute))
+		s := watchSample{Session: Session{Home: home, Title: "worker"}}
+		if completedThread(s, []string{answer}, "master", now) != id {
+			t.Fatalf("missing rollout at day %d", offset)
+		}
+		writeTurn(0, "task_started", now)
+		if completedThread(s, []string{answer}, "master", now) != "" {
+			t.Fatal("newer start superseded completion")
+		}
 	}
 }

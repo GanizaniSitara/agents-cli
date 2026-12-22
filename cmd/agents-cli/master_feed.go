@@ -30,7 +30,8 @@ type masterFeed struct {
 	current     map[uint32]*masterStop
 	changed     chan struct{}
 	ready       bool
-	baseline    uint64
+	mirrors     map[uint32]completedMirror
+	liveRoots   map[uint32]string // immutable inventory from the last complete scan
 }
 
 type vibePendingStop struct {
@@ -41,7 +42,7 @@ type vibePendingStop struct {
 var selectedMasterChoice = regexp.MustCompile(`^[›❯]\s*[0-9]+[.)]\s+\S`)
 
 func newMasterFeed() *masterFeed {
-	return &masterFeed{current: make(map[uint32]*masterStop), changed: make(chan struct{}), vibePending: map[uint32]vibePendingStop{}}
+	return &masterFeed{mirrors: map[uint32]completedMirror{}, current: make(map[uint32]*masterStop), changed: make(chan struct{}), vibePending: map[uint32]vibePendingStop{}}
 }
 
 func masterLines(lines []string) []string {
@@ -69,10 +70,10 @@ func masterLines(lines []string) []string {
 
 // observe consumes the tracker's decision and lines from the same cached read.
 // Call forget on removal. No console access takes place in this adapter.
-func (f *masterFeed) observe(e watchEntry, lines []string, mirror bool) {
-	f.observeAt(e, lines, mirror, time.Now())
+func (f *masterFeed) observe(e watchEntry, lines []string) {
+	f.observeAt(e, lines, time.Now())
 }
-func (f *masterFeed) observeAt(e watchEntry, lines []string, mirror bool, now time.Time) {
+func (f *masterFeed) observeAt(e watchEntry, lines []string, now time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	s := e.Sample
@@ -80,6 +81,9 @@ func (f *masterFeed) observeAt(e watchEntry, lines []string, mirror bool, now ti
 	if !e.Stopped || e.Parked || e.Dismissed || s.PollingMuted || !e.Attention {
 		delete(f.current, s.PID)
 		delete(f.vibePending, s.PID)
+		return
+	}
+	if s.State == "unknown" {
 		return
 	}
 	if s.Tool == "vibe" {
@@ -97,7 +101,7 @@ func (f *masterFeed) observeAt(e watchEntry, lines []string, mirror bool, now ti
 	}
 	ctx := masterLines(lines)
 	if old != nil && watchSameClickSession(old.event.Session, s) && old.event.Session.RootStarted == s.RootStarted &&
-		old.event.Session.Phase == s.Phase && old.event.Session.PendingQuestions == s.PendingQuestions && old.event.ReadOnly == mirror && old.event.Session.MasterCompletion == s.MasterCompletion {
+		sameMasterPhase(old.event.Session, s) && old.event.Session.PendingQuestions == s.PendingQuestions && old.event.ReadOnly == s.ReadOnly && old.event.Session.MasterCompletion == s.MasterCompletion {
 		old.context = ctx
 		return
 	}
@@ -106,9 +110,13 @@ func (f *masterFeed) observeAt(e watchEntry, lines []string, mirror bool, now ti
 	if len(excerpt) > 4 {
 		excerpt = excerpt[len(excerpt)-4:]
 	}
-	f.current[s.PID] = &masterStop{event: masterEvent{f.next, s, excerpt, mirror}, context: ctx}
+	f.current[s.PID] = &masterStop{event: masterEvent{f.next, s, excerpt, s.ReadOnly}, context: ctx}
 	close(f.changed)
 	f.changed = make(chan struct{})
+}
+
+func sameMasterPhase(stop, current watchSample) bool {
+	return stop.Phase == current.Phase || stop.Phase == "finished" && current.Phase == "idle"
 }
 
 func (f *masterFeed) forget(pid uint32) {
@@ -153,17 +161,21 @@ func (f *masterFeed) more(pid uint32, id uint64) ([]string, error) {
 	return append([]string(nil), s.context...), nil
 }
 
-// Claim once before dispatch. A transport with uncertain delivery must not retry.
-func (f *masterFeed) claim(pid uint32, id uint64) (watchSample, error) {
+// Serialize preflight and transport start with stop replacement. Once started,
+// delivery is uncertain and a second dispatch must be refused.
+func (f *masterFeed) claim(pid uint32, id uint64, start func(watchSample) error) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	s := f.current[pid]
 	if s == nil || s.event.ID != id || s.answered {
-		return watchSample{}, errors.New("stop expired")
+		return errors.New("stop expired")
 	}
 	if s.event.ReadOnly {
-		return watchSample{}, errors.New("read-only mirror")
+		return errors.New("read-only mirror")
+	}
+	if err := start(s.event.Session); err != nil {
+		return err
 	}
 	s.answered = true
-	return s.event.Session, nil
+	return nil
 }

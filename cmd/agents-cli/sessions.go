@@ -14,6 +14,8 @@ import (
 // the thing `stop` kills; AgentPID is the agent process itself.
 type Session struct {
 	FullName          string `json:"full_name,omitempty"`
+	DraftPresent      bool   `json:"draft_present,omitempty"`
+	ReadOnly          bool   `json:"read_only,omitempty"`
 	PollingMuted      bool   `json:"polling_muted,omitempty"`
 	PID               uint32 `json:"pid"`
 	AgentPID          uint32 `json:"agent_pid,omitempty"`
@@ -39,6 +41,7 @@ type Session struct {
 }
 
 type discoverOpts struct {
+	progress    func(uint32) error // PID before a command-line read, zero when the loop completes
 	includeDead bool
 	withScreen  bool // peek each session for title + state
 	toolFilter  string
@@ -50,7 +53,14 @@ func discover(opts discoverOpts) ([]Session, procMap, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	procs.fillCmd()
+	if err := procs.fillCmd(opts.progress); err != nil {
+		return nil, nil, err
+	}
+	if opts.progress != nil {
+		if err := opts.progress(0); err != nil {
+			return nil, nil, err
+		}
+	}
 	selfRoot := procs.selfRoot()
 	selfSess := callerSessionID(procs)
 
@@ -183,6 +193,7 @@ func discover(opts discoverOpts) ([]Session, procMap, error) {
 				s.NameWarning = fmt.Sprintf("Legacy label: run agents-cli name %d %q to persist its short name", s.PID, s.Name)
 			}
 		}
+		s.ReadOnly = true
 		s.PollingMuted = a.PollingMuted
 	}
 
@@ -191,6 +202,7 @@ func discover(opts discoverOpts) ([]Session, procMap, error) {
 		if opts.toolFilter != "" && s.Tool != opts.toolFilter {
 			continue
 		}
+		s.ReadOnly = s.ReadOnly || s.Tool == "other"
 		markSelf(s, procs, selfRoot, selfSess)
 		if s.Tool == "codex" && s.NativeUnavailable == "" {
 			switch {
@@ -255,10 +267,16 @@ func refreshScreen(s *Session, enabled bool, read func(uint32, int) (*peekResult
 		if r.Title != "" {
 			s.Title = r.Title
 		}
-		s.State = guessState(s.Tool, r.Lines)
+		s.classifyScreen(r.Lines)
 	} else if s.State == "" {
 		s.State = "unknown"
 	}
+}
+
+func (s *Session) classifyScreen(lines []string) {
+	s.State = guessState(s.Tool, lines)
+	composer, ok := screenComposer(s.Tool, lines)
+	s.DraftPresent = ok && composer.draft != ""
 }
 
 func requirePolling(s *Session) error {
@@ -344,7 +362,7 @@ func firstNonEmpty(a ...string) string {
 var (
 	// Claude: "✢ Misting… (10s · ↓ 550 tokens)" / "esc to interrupt"; Codex:
 	// "Working (4m 43s • esc to interrupt)"; braille spinners elsewhere.
-	spinnerRe = regexp.MustCompile(`[\x{2800}-\x{28FF}]|esc to interrupt|Esc to cancel|\(esc\)|Thinking|Working \(|\(\d+[smh][\d\w ]* · |…\s*\(`)
+	spinnerRe = regexp.MustCompile(`(?m)^\s*[\x{2800}-\x{28FF}]+\s|esc to interrupt|Esc to cancel|\(esc\)|^\s*Working \(\d|\(\d+[smh][\d\w ]* · |^\s*…\s*\(`)
 	promptRe  = regexp.MustCompile(`(?i)\(y/n\)|\[y/n\]|Yes, |Do you want|Do you trust|Allow |(?:^|[^-])\bApprove\b|press enter to confirm|enter Confirm|❯ 1\.|› 1\.|\? for shortcuts.*\n.*\b1\. `)
 	// A bare input prompt, or a TUI's empty-input placeholder.
 	brailleOnlyRe = regexp.MustCompile(`^[\s\x{2800}-\x{28FF}]+$`)
@@ -395,12 +413,13 @@ func guessState(tool string, lines []string) string {
 		}
 		tail = kept
 	}
-	if len(tail) > 18 {
-		tail = tail[len(tail)-18:]
-	}
 	signals := tail
-	if tool == "codex" {
-		signals = withoutCodexDraft(tail)
+	composer, present := screenComposer(tool, tail)
+	if present {
+		signals = append(append([]string(nil), tail[:composer.start]...), tail[composer.end:]...)
+	}
+	if len(signals) > 18 {
+		signals = signals[len(signals)-18:]
 	}
 	joined := strings.Join(signals, "\n")
 	if promptRe.MatchString(joined) {
@@ -409,8 +428,8 @@ func guessState(tool string, lines []string) string {
 	if spinnerRe.MatchString(joined) {
 		return "busy"
 	}
-	if state := framedDraftState(tool, tail); state != "" {
-		return state
+	if present {
+		return "idle"
 	}
 	for _, l := range tail {
 		if idleRe.MatchString(strings.TrimSpace(l)) {

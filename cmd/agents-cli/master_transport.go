@@ -12,8 +12,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -32,8 +34,8 @@ type masterResponse struct {
 }
 
 func masterListen(path string, f *masterFeed, reply func(masterRequest) error) (net.Listener, error) {
-	if !filepath.IsAbs(path) {
-		return nil, errors.New("master socket requires an absolute path in a private local directory")
+	if err := validateMasterSocket(path); err != nil {
+		return nil, err
 	}
 	l, err := net.Listen("unix", path)
 	if err != nil {
@@ -97,33 +99,114 @@ func masterHandle(c net.Conn, f *masterFeed, reply func(masterRequest) error) {
 	}
 	json.NewEncoder(c).Encode(r)
 }
-func queueMasterWake(bin, thread string, event masterEvent) (bool, error) {
+
+// No queue process started, so another attempt cannot duplicate delivery.
+type wakeNotStarted struct{ error }
+
+func (e wakeNotStarted) Unwrap() error { return e.error }
+
+// Prefer the profile containing the requested thread. The subscriber's
+// configured home is the fallback for threads without a local rollout yet.
+func masterHome(thread string) (string, error) {
+	user, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	home := os.Getenv("CODEX_HOME")
+	if home == "" {
+		home = filepath.Join(user, ".codex")
+	}
+	home, err = filepath.Abs(home)
+	if err != nil {
+		return "", err
+	}
+	if subscriptionUUID.MatchString(thread) {
+		for _, candidate := range []string{home, filepath.Join(user, ".codex"), filepath.Join(user, ".codex-second")} {
+			files, err := filepath.Glob(filepath.Join(candidate, "sessions", "*", "*", "*", "rollout-*-"+thread+".jsonl"))
+			if err != nil {
+				return "", err
+			}
+			if len(files) > 0 {
+				return candidate, nil
+			}
+		}
+	}
+	return home, nil
+}
+
+var queueResumeOption = regexp.MustCompile(`(?m)^\s*(?:-[[:alnum:]],\s*)?--resume(?:[ \t\r]|$)`)
+
+type queueCapability struct {
+	mtime  time.Time
+	resume bool
+}
+type queueCapabilities struct {
+	sync.Mutex
+	byPath map[string]queueCapability
+}
+
+var masterQueueOptions queueCapabilities
+
+func (c *queueCapabilities) resume(bin string, probe func() ([]byte, error)) (bool, error) {
+	c.Lock()
+	defer c.Unlock()
+	info, err := os.Stat(bin)
+	if err != nil {
+		return false, err
+	}
+	path := strings.ToLower(filepath.Clean(bin))
+	if entry, ok := c.byPath[path]; ok && entry.mtime.Equal(info.ModTime()) {
+		return entry.resume, nil
+	}
+	help, err := probe()
+	if err != nil {
+		return false, err
+	}
+	resume := queueResumeOption.Match(help)
+	if c.byPath == nil {
+		c.byPath = make(map[string]queueCapability)
+	}
+	c.byPath[path] = queueCapability{info.ModTime(), resume}
+	return resume, nil
+}
+
+func masterQueueCommand(ctx context.Context, cfg subscriptionConfig, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, cfg.Binary, args...)
+	cmd.Env = append(os.Environ(), "CODEX_HOME="+cfg.Home)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	return cmd
+}
+
+func queueMasterWake(cfg subscriptionConfig, event masterEvent) (bool, error) {
+	bin := cfg.Binary
 	// A small pointer keeps cached conversation text out of process arguments.
 	note := fmt.Sprintf("Watcher event %d for session PID %d. Read with agents-cli master context %d %d.", event.ID, event.Session.PID, event.Session.PID, event.ID)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if !filepath.IsAbs(bin) || !strings.EqualFold(filepath.Base(bin), "codex.exe") {
-		return false, errors.New("expected absolute Codex executable path")
+		return false, wakeNotStarted{errors.New("expected absolute Codex executable path")}
 	}
-	probe := exec.CommandContext(ctx, bin, "queue", "--help")
-	probe.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	help, err := probe.Output()
-	if err != nil {
-		return false, fmt.Errorf("inspect Codex queue options: %w", err)
-	}
-	queueArgs := []string{"queue", "--thread", thread, "--message", note}
-	resume := false
-	for _, line := range strings.Split(string(help), "\n") {
-		if strings.TrimSpace(line) == "--resume" {
-			resume = true
-			queueArgs = append(queueArgs, "--resume")
-			break
+	if cfg.Home == "" {
+		var err error
+		cfg.Home, err = masterHome(cfg.Thread)
+		if err != nil {
+			return false, wakeNotStarted{err}
 		}
 	}
-	cmd := exec.CommandContext(ctx, bin, queueArgs...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	resume, err := masterQueueOptions.resume(bin, masterQueueCommand(ctx, cfg, "queue", "--help").Output)
+	if err != nil {
+		return false, wakeNotStarted{fmt.Errorf("inspect Codex queue options: %w", err)}
+	}
+	queueArgs := []string{"queue", "--thread", cfg.Thread, "--message", note}
+	if resume {
+		queueArgs = append(queueArgs, "--resume")
+	}
+	cmd := masterQueueCommand(ctx, cfg, queueArgs...)
 	cmd.Stderr = os.Stderr
-	if err = cmd.Run(); err != nil {
+	if err = cmd.Start(); err != nil {
+		return false, wakeNotStarted{err}
+	}
+	if err = cmd.Wait(); err != nil {
 		return false, err
 	}
 	return resume, nil
@@ -138,19 +221,14 @@ func masterClient(args []string) error {
 		if err != nil {
 			return err
 		}
-		exe, err := os.Executable()
+		r, err := masterExchange(masterRequest{Op: "wait", ID: after}, 30*time.Second)
 		if err != nil {
-			return err
+			return fmt.Errorf("waiting for watcher event: %w", err)
 		}
-		out, err := exec.Command(exe, "master", "wait", strconv.FormatUint(after, 10)).Output()
-		if err != nil {
-			return err
-		}
-		var r masterResponse
-		if json.Unmarshal(out, &r) != nil || r.Event == nil {
+		if r.Event == nil {
 			return errors.New("missing watcher event")
 		}
-		resume, err := queueMasterWake(args[1], args[2], *r.Event)
+		resume, err := queueMasterWake(subscriptionConfig{Binary: args[1], Thread: args[2]}, *r.Event)
 		if err != nil {
 			return err
 		}
@@ -186,30 +264,50 @@ func masterClient(args []string) error {
 		}
 		q.Text = string(b)
 	}
+	r, err := masterExchange(q, 0)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(r)
+}
+
+func masterExchange(q masterRequest, timeout time.Duration) (masterResponse, error) {
+	var r masterResponse
 	socket := os.Getenv("AGENTS_MASTER_SOCKET")
 	if socket == "" {
 		dir, err := watchDirectory(parsed{})
 		if err != nil {
-			return err
+			return r, err
 		}
 		socket = filepath.Join(dir, "master.sock")
 	}
-	c, err := net.DialTimeout("unix", socket, 2*time.Second)
+	dial := net.Dialer{Timeout: 2 * time.Second}
+	if err := validateMasterSocket(socket); err != nil {
+		return r, err
+	}
+	if timeout > 0 {
+		dial.Deadline = time.Now().Add(timeout)
+	}
+	c, err := dial.Dial("unix", socket)
 	if err != nil {
-		return err
+		return r, err
 	}
 	defer c.Close()
-	if err = json.NewEncoder(c).Encode(q); err != nil {
-		return err
+	if !dial.Deadline.IsZero() {
+		if err = c.SetDeadline(dial.Deadline); err != nil {
+			return r, err
+		}
 	}
-	var r masterResponse
+	if err = json.NewEncoder(c).Encode(q); err != nil {
+		return r, err
+	}
 	if err = json.NewDecoder(c).Decode(&r); err != nil {
-		return err
+		return r, err
 	}
 	if r.Error != "" {
-		return errors.New(r.Error)
+		return r, errors.New(r.Error)
 	}
-	return json.NewEncoder(os.Stdout).Encode(r)
+	return r, nil
 }
 
 // Require the same actionable stop in both the subscription and the tracker.
@@ -217,17 +315,15 @@ func (a *watchApp) masterDispatch(q masterRequest, send func(watchSample, string
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	e := a.tracker.entries[q.PID]
-	if e == nil || e.Parked || e.Sample.PollingMuted || !e.Attention || !e.Stopped || e.Dismissed || e.Sample.Source == "adopted" || e.Sample.Tool == "other" {
+	if e == nil || e.Parked || e.Sample.PollingMuted || !e.Attention || !e.Stopped || e.Dismissed || e.Sample.ReadOnly {
 		return errors.New("session unavailable for reply")
 	}
-	s, err := a.master.claim(q.PID, q.ID)
-	if err != nil {
-		return err
-	}
-	if !watchSameClickSession(s, e.Sample) || s.RootStarted != e.Sample.RootStarted || s.Phase != e.Sample.Phase {
-		return errors.New("session changed")
-	}
-	return send(s, q.Text)
+	return a.master.claim(q.PID, q.ID, func(s watchSample) error {
+		if !watchSameClickSession(s, e.Sample) || s.RootStarted != e.Sample.RootStarted || !sameMasterPhase(s, e.Sample) || e.Sample.State == "unknown" {
+			return errors.New("session changed")
+		}
+		return send(s, q.Text)
+	})
 }
 func (a *watchApp) masterReply(q masterRequest) error {
 	if len(q.Text) > 4096 || strings.TrimSpace(q.Text) == "" {
@@ -241,11 +337,14 @@ func (a *watchApp) masterReply(q masterRequest) error {
 	if err != nil {
 		return err
 	}
-	if !live.Alive || live.PollingMuted || live.Source == "adopted" || live.Tool == "other" || live.AgentPID == 0 {
+	if !live.Alive || live.PollingMuted || live.ReadOnly || live.AgentPID == 0 {
 		return errors.New("target unavailable")
 	}
 	screen, err := peek(q.PID, 0)
 	if err != nil {
+		return err
+	}
+	if err := guardComposerDraft(live.Tool, screen.Lines); err != nil {
 		return err
 	}
 	digest := sha256.Sum256([]byte(strings.Join(screen.Lines, "\n")))

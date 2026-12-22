@@ -65,7 +65,7 @@ func completedThread(s watchSample, lines []string, master string, now time.Time
 		return ""
 	}
 	names := map[string]string{}
-	days := map[string]time.Time{}
+	days := map[string]map[string]bool{}
 	for _, line := range bytes.Split(subscriptionFileTail(filepath.Join(s.Home, "session_index.jsonl"), 512<<10), []byte{'\n'}) {
 		var entry struct {
 			ID      string
@@ -74,8 +74,11 @@ func completedThread(s watchSample, lines []string, master string, now time.Time
 		}
 		if json.Unmarshal(line, &entry) == nil && subscriptionUUID.MatchString(entry.ID) {
 			names[entry.ID] = entry.Name
-			if days[entry.ID].IsZero() {
-				days[entry.ID] = entry.Updated
+			if !entry.Updated.IsZero() {
+				if days[entry.ID] == nil {
+					days[entry.ID] = map[string]bool{}
+				}
+				days[entry.ID][entry.Updated.Local().Format("2006/01/02")] = true
 			}
 		}
 	}
@@ -92,11 +95,60 @@ func completedThread(s watchSample, lines []string, master string, now time.Time
 	if id == "" || strings.EqualFold(id, master) {
 		return id
 	}
-	paths, _ := filepath.Glob(filepath.Join(s.Home, "sessions", days[id].Local().Format("2006/01/02"), "rollout-*-"+id+".jsonl"))
-	if len(paths) != 1 {
+	dates := days[id]
+	if dates == nil {
+		dates = map[string]bool{}
+	}
+	for day := 0; day < 7; day++ {
+		dates[now.Local().AddDate(0, 0, -day).Format("2006/01/02")] = true
+	}
+	var latest rolloutTurn
+	ambiguous := false
+	for date := range dates {
+		dir := filepath.Join(s.Home, "sessions", date)
+		files, err := os.ReadDir(dir)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return ""
+		}
+		for _, file := range files {
+			if file.IsDir() || !strings.HasPrefix(file.Name(), "rollout-") || !strings.HasSuffix(file.Name(), "-"+id+".jsonl") {
+				continue
+			}
+			turn := lastRolloutTurn(filepath.Join(dir, file.Name()))
+			if turn.at.IsZero() {
+				return ""
+			}
+			if turn.at.After(latest.at) {
+				latest, ambiguous = turn, false
+			} else if turn.at.Equal(latest.at) && (turn.kind != latest.kind || turn.answer != latest.answer) {
+				ambiguous = true
+			}
+		}
+	}
+	age := now.Sub(latest.at)
+	if ambiguous || latest.kind != "task_complete" || age < 0 || age > 2*time.Minute {
 		return ""
 	}
-	data := bytes.Split(subscriptionFileTail(paths[0], 256<<10), []byte{'\n'})
+	answer := " " + normalizedWords(latest.answer) + " "
+	for _, line := range lines {
+		w := normalizedWords(line)
+		if len(strings.Fields(w)) >= 8 && len(w) >= 40 && strings.Contains(answer, " "+w+" ") {
+			return id
+		}
+	}
+	return ""
+}
+
+type rolloutTurn struct {
+	at           time.Time
+	kind, answer string
+}
+
+func lastRolloutTurn(path string) rolloutTurn {
+	data := bytes.Split(subscriptionFileTail(path, 256<<10), []byte{'\n'})
 	for i := len(data) - 1; i >= 0; i-- {
 		var rec struct {
 			Timestamp time.Time
@@ -106,29 +158,11 @@ func completedThread(s watchSample, lines []string, master string, now time.Time
 				Answer string `json:"last_agent_message"`
 			}
 		}
-		if json.Unmarshal(data[i], &rec) != nil || rec.Type != "event_msg" {
-			continue
+		if json.Unmarshal(data[i], &rec) == nil && rec.Type == "event_msg" && (rec.Payload.Type == "task_started" || rec.Payload.Type == "task_complete") {
+			return rolloutTurn{rec.Timestamp, rec.Payload.Type, rec.Payload.Answer}
 		}
-		if rec.Payload.Type == "task_started" {
-			return ""
-		}
-		if rec.Payload.Type != "task_complete" {
-			continue
-		}
-		age := now.Sub(rec.Timestamp)
-		if age < 0 || age > 2*time.Minute {
-			return ""
-		}
-		answer := " " + normalizedWords(rec.Payload.Answer) + " "
-		for _, line := range lines {
-			w := normalizedWords(line)
-			if len(strings.Fields(w)) >= 8 && len(w) >= 40 && strings.Contains(answer, " "+w+" ") {
-				return id
-			}
-		}
-		return ""
 	}
-	return ""
+	return rolloutTurn{}
 }
 
 func mirrorCompletion(lines []string) string {

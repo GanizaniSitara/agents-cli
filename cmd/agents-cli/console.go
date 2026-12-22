@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -20,6 +21,7 @@ import (
 // ---- parent side: run the hidden helper -----------------------------------
 
 type peekResult struct {
+	accessDenied     bool
 	ComposerStartRow int      `json:"composer_start_row,omitempty"` // one-based; zero means unverified
 	CursorRow        int      `json:"cursor_row,omitempty"`         // one-based; zero means outside window
 	CursorPrefix     string   `json:"cursor_prefix,omitempty"`
@@ -44,6 +46,18 @@ func helperCommand(ctx context.Context, exe, input string, args ...string) *exec
 }
 
 func runHelperInput(input string, args ...string) ([]byte, error) {
+	if len(args) >= 2 && consoleIdentityOperation(args[0]) {
+		pid, err := strconv.ParseUint(args[1], 10, 32)
+		if err != nil {
+			return nil, err
+		}
+		started := startTime(uint32(pid))
+		if started.IsZero() {
+			return nil, errors.New("cannot identify console target start time")
+		}
+		args = append([]string(nil), args...)
+		args[1] += ":" + started.Format(time.RFC3339Nano)
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -138,13 +152,13 @@ func helperErr(out []byte) error {
 // ---- child side: attached to the target console ----------------------------
 
 var (
-	k32                          = windows.NewLazySystemDLL("kernel32.dll")
-	pAttachConsole               = k32.NewProc("AttachConsole")
-	pFreeConsole                 = k32.NewProc("FreeConsole")
-	pGetConsoleTitleW            = k32.NewProc("GetConsoleTitleW")
-	pGetConsoleScreenBufferInfo  = k32.NewProc("GetConsoleScreenBufferInfo")
-	pReadConsoleOutputCharacterW = k32.NewProc("ReadConsoleOutputCharacterW")
-	pWriteConsoleInputW          = k32.NewProc("WriteConsoleInputW")
+	k32                         = windows.NewLazySystemDLL("kernel32.dll")
+	pAttachConsole              = k32.NewProc("AttachConsole")
+	pFreeConsole                = k32.NewProc("FreeConsole")
+	pGetConsoleTitleW           = k32.NewProc("GetConsoleTitleW")
+	pGetConsoleScreenBufferInfo = k32.NewProc("GetConsoleScreenBufferInfo")
+	pReadConsoleOutputW         = k32.NewProc("ReadConsoleOutputW")
+	pWriteConsoleInputW         = k32.NewProc("WriteConsoleInputW")
 )
 
 type coord struct{ X, Y int16 }
@@ -178,7 +192,14 @@ func helperMain(args []string) error {
 	if len(args) < 2 {
 		return errors.New("_attach needs an op and a pid")
 	}
-	pid64, err := strconv.ParseUint(args[1], 10, 32)
+	pidText, expected, _ := strings.Cut(args[1], ":")
+	if consoleIdentityOperation(args[0]) {
+		if _, err := time.Parse(time.RFC3339Nano, expected); err != nil {
+			return errors.New("console helper requires target start time")
+		}
+		helperTargetStart = expected
+	}
+	pid64, err := strconv.ParseUint(pidText, 10, 32)
 	if err != nil {
 		return err
 	}
@@ -266,13 +287,38 @@ func errJSON(err error) map[string]string {
 	return map[string]string{}
 }
 
-func attach(pid uint32) error {
-	pFreeConsole.Call()
-	r, _, e := pAttachConsole.Call(uintptr(pid))
-	if r == 0 {
-		return fmt.Errorf("AttachConsole(%d): %v", pid, e)
+var helperTargetStart string
+
+func consoleIdentityOperation(op string) bool {
+	return op == "peek" || op == "inject" || op == "key" || op == "copilot-paste"
+}
+
+func attachVerified(pid uint32, expected string, started func(uint32) time.Time, connect func() error) error {
+	before := started(pid)
+	if expected == "" {
+		expected = before.Format(time.RFC3339Nano)
+	}
+	if before.IsZero() || before.Format(time.RFC3339Nano) != expected {
+		return errors.New("console target identity changed before attach")
+	}
+	if err := connect(); err != nil {
+		return err
+	}
+	if after := started(pid); after.IsZero() || after.Format(time.RFC3339Nano) != expected {
+		return errors.New("console target identity changed during attach")
 	}
 	return nil
+}
+
+func attach(pid uint32) error {
+	return attachVerified(pid, helperTargetStart, startTime, func() error {
+		pFreeConsole.Call()
+		r, _, e := pAttachConsole.Call(uintptr(pid))
+		if r == 0 {
+			return fmt.Errorf("AttachConsole(%d): %w", pid, e)
+		}
+		return nil
+	})
 }
 
 func openConsole(name string) (windows.Handle, error) {
@@ -280,7 +326,7 @@ func openConsole(name string) (windows.Handle, error) {
 	h, err := windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, 0, 0)
 	if err != nil {
-		return 0, fmt.Errorf("open %s: %v", name, err)
+		return 0, fmt.Errorf("open %s: %w", name, err)
 	}
 	return h, nil
 }
@@ -318,6 +364,7 @@ func doPeekProgress(pid uint32, above int, progress func(string) error) *peekRes
 	}
 	if err := attach(pid); err != nil {
 		r.Error = err.Error()
+		r.accessDenied = errors.Is(err, windows.ERROR_ACCESS_DENIED)
 		return r
 	}
 	title := make([]uint16, 1024)
@@ -333,6 +380,7 @@ func doPeekProgress(pid uint32, above int, progress func(string) error) *peekRes
 	h, err := openConsole("CONOUT$")
 	if err != nil {
 		r.Error = err.Error()
+		r.accessDenied = errors.Is(err, windows.ERROR_ACCESS_DENIED)
 		return r
 	}
 	defer windows.CloseHandle(h)
@@ -342,6 +390,7 @@ func doPeekProgress(pid uint32, above int, progress func(string) error) *peekRes
 	}
 	if ok, _, e := pGetConsoleScreenBufferInfo.Call(uintptr(h), uintptr(unsafe.Pointer(&info))); ok == 0 {
 		r.Error = fmt.Sprintf("GetConsoleScreenBufferInfo: %v", e)
+		r.accessDenied = errors.Is(e, windows.ERROR_ACCESS_DENIED)
 		return r
 	}
 	width := int(info.Size.X)
@@ -360,33 +409,59 @@ func doPeekProgress(pid uint32, above int, progress func(string) error) *peekRes
 		r.Error = "console rectangle is outside the read limit"
 		return r
 	}
-	buf := make([]uint16, count)
-	var read uint32
-	at := uint32(uint16(top)) << 16
+	cells := make([]consoleCell, count)
+	height := int(info.Window.Bottom) - top + 1
+	size := uint32(uint16(width)) | uint32(uint16(height))<<16
+	want := smallRect{Left: 0, Top: int16(top), Right: int16(width - 1), Bottom: info.Window.Bottom}
+	region := want
 	if !step("read.screen") {
 		return r
 	}
-	if ok, _, e := pReadConsoleOutputCharacterW.Call(uintptr(h), uintptr(unsafe.Pointer(&buf[0])), uintptr(count), uintptr(at), uintptr(unsafe.Pointer(&read))); ok == 0 {
-		r.Error = fmt.Sprintf("ReadConsoleOutputCharacter: %v", e)
+	if ok, _, e := pReadConsoleOutputW.Call(uintptr(h), uintptr(unsafe.Pointer(&cells[0])), uintptr(size), 0, uintptr(unsafe.Pointer(&region))); ok == 0 {
+		r.Error = fmt.Sprintf("ReadConsoleOutput: %v", e)
+		r.accessDenied = errors.Is(e, windows.ERROR_ACCESS_DENIED)
 		return r
 	}
-	for pos := 0; pos < int(read); pos += width {
-		end := pos + width
-		if end > int(read) {
-			end = int(read)
+	if region != want {
+		r.Error = "console resized during read"
+		return r
+	}
+	r.Lines = decodeConsoleRows(cells, width)
+	if cy, cx := int(info.Cursor.Y)-top, int(info.Cursor.X); cy >= 0 && cy < height && cx >= 0 && cx <= width {
+		r.CursorRow = cy + 1
+		r.CursorPrefix = decodeConsoleCells(cells[cy*width : cy*width+cx])
+		prefix := strings.TrimRight(r.CursorPrefix, " ")
+		if cx > 0 && (prefix == "❯" || prefix == "❯\u00a0" || prefix == ">" || prefix == ">\u00a0") {
+			r.ComposerStartRow = r.CursorRow
 		}
-		x := int(info.Cursor.X)
-		if pos/width+top == int(info.Cursor.Y) && x >= 0 && pos+x <= end {
-			r.CursorRow = len(r.Lines) + 1
-			r.CursorPrefix = strings.ReplaceAll(strings.ReplaceAll(windows.UTF16ToString(buf[pos:pos+x]), "\x00", ""), "\x0f", "")
-			prefix := strings.TrimRight(r.CursorPrefix, " ")
-			if x > 0 && (prefix == "❯" || prefix == "❯\u00a0" || prefix == ">" || prefix == ">\u00a0") {
-				r.ComposerStartRow = r.CursorRow
-			}
-		}
-		r.Lines = append(r.Lines, cleanConsoleLine(windows.UTF16ToString(buf[pos:end])))
 	}
 	return r
+}
+
+// Win32 CHAR_INFO is one UTF-16 code unit and one attribute word per cell.
+type consoleCell struct{ char, attributes uint16 }
+
+func decodeConsoleCells(cells []consoleCell) string {
+	const trailingCell = 0x0200 // COMMON_LVB_TRAILING_BYTE
+	units := make([]uint16, 0, len(cells))
+	for _, cell := range cells {
+		// A double-cell BMP glyph repeats in its trailing cell. A UTF-16
+		// low surrogate carries text and must survive even if flagged.
+		if cell.attributes&trailingCell != 0 && !(cell.char >= 0xdc00 && cell.char <= 0xdfff) {
+			continue
+		}
+		units = append(units, cell.char)
+	}
+	return strings.ReplaceAll(strings.ReplaceAll(string(utf16.Decode(units)), "\x00", ""), "\x0f", "")
+}
+
+func decodeConsoleRows(cells []consoleCell, width int) []string {
+	lines := make([]string, 0, len(cells)/width)
+	for len(cells) >= width {
+		lines = append(lines, cleanConsoleLine(decodeConsoleCells(cells[:width])))
+		cells = cells[width:]
+	}
+	return lines
 }
 
 // Legacy conhost paints Claude's charset-reset SI as a buffer cell. It is

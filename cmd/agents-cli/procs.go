@@ -238,8 +238,9 @@ func hasCommandFlag(cmd, flag string) bool {
 // line is lower-cased.
 func classify(p *proc) string {
 	switch {
-	case p.Name == "cmd.exe" && strings.Contains(p.Cmd, "claude-console-filter.exe"):
-		// The real Claude child supplies the agent PID and session identity.
+	case p.Name == "cmd.exe":
+		// Package paths in a launch command describe its child. The shell
+		// can own the console, but only the child supplies the agent PID.
 		return ""
 	case p.Name == "claude.exe", strings.Contains(p.Cmd, `@anthropic-ai\claude-code`):
 		// Daemon and pty-host processes are infrastructure, not sessions.
@@ -295,12 +296,25 @@ func isGeminiCLICommand(cmd string) bool {
 
 // fillCmd reads the command line for every process whose classification or
 // chain position depends on it.
-func (m procMap) fillCmd() {
+func (m procMap) fillCmd(progress func(uint32) error) error {
 	for _, p := range m {
 		if needsCmd[p.Name] {
+			if progress != nil {
+				if err := progress(p.PID); err != nil {
+					return err
+				}
+			}
 			p.Cmd = strings.ToLower(commandLine(p.PID))
 		}
 	}
+	return nil
+}
+
+func (p *proc) creationTime() time.Time {
+	if p.Start.IsZero() {
+		p.Start = startTime(p.PID)
+	}
+	return p.Start
 }
 
 // rootOf climbs from an agent process to the console-owning root. A Claude
@@ -314,6 +328,12 @@ func (m procMap) rootOf(p *proc) (root *proc, kind string) {
 	for {
 		parent, ok := m[cur.PPID]
 		if !ok || seen[parent.PID] {
+			return cur, "window"
+		}
+		// Windows retains the numeric PPID when a parent exits. A newer
+		// process with that PID cannot own the child's console.
+		childStart := cur.creationTime()
+		if !childStart.IsZero() && parent.creationTime().After(childStart) {
 			return cur, "window"
 		}
 		if cur.Name == "claude-console-filter.exe" {
