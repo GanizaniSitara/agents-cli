@@ -349,6 +349,11 @@ var (
 	// A bare input prompt, or a TUI's empty-input placeholder.
 	brailleOnlyRe = regexp.MustCompile(`^[\s\x{2800}-\x{28FF}]+$`)
 	idleRe        = regexp.MustCompile(`^\s*(>|›|❯|\$|%)\s*$|^› Ask Codex|^[>›❯] Try "|^>\s+Type your message|^[A-Za-z]:\\[^>]*>\s*$`)
+	// Vibe's composer mode rule, e.g. "──── Mistral 5 Flash [high] · auto approve ─".
+	// The rule carries "approve" text that promptRe would misread as an
+	// approval dialog on screens where the composer frame is not cleanly
+	// readable, so rule lines are dropped before the shared heuristics run.
+	vibeModeRuleRe = regexp.MustCompile(`^[─━].*(?:accept edits|auto-approve|auto approve|smart-approve)`)
 )
 
 // guessState reads the last screen lines. Spinner glyphs mean a turn is
@@ -380,9 +385,11 @@ func guessState(tool string, lines []string) string {
 	if tool == "vibe" {
 		// Vibe's start-up logo is braille art; its live spinner line always
 		// carries "Generating…"/"to interrupt" text, so glyph-only rows are logo.
+		// Mode-rule lines are dropped so their "approve" wording cannot feed
+		// promptRe (see vibeModeRuleRe).
 		kept := tail[:0:0]
 		for _, l := range tail {
-			if !brailleOnlyRe.MatchString(l) {
+			if !brailleOnlyRe.MatchString(l) && !vibeModeRuleRe.MatchString(strings.TrimSpace(l)) {
 				kept = append(kept, l)
 			}
 		}

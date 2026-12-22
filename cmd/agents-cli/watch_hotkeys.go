@@ -139,7 +139,7 @@ func watchFirstRowTarget(frame watchPanelFrame, current string) (watchPanelPress
 }
 
 func (row watchEntry) nextSessionEligible(includeErrors bool) bool {
-	return !row.Parked && (includeErrors || (row.Sample.State != "error" && row.Sample.Phase != "error"))
+	return !row.Parked && !row.Sample.completedWithoutAttention() && (includeErrors || (row.Sample.State != "error" && row.Sample.Phase != "error"))
 }
 
 // Shared Terminal HWNDs are not session identities. Require an exact unique
@@ -167,25 +167,27 @@ func watchForegroundSession(rows []watchEntry, foreground uintptr, title string,
 }
 
 type watchAttentionCycle struct {
-	last watchSample
-	seen map[uint32]watchSample
+	last      watchSample
+	seen      map[uint32]watchSample
+	attempted map[uint32]watchSample
 }
 
 func (c *watchAttentionCycle) next(frame watchPanelFrame, current string, activePID uint32, foreground uintptr) (watchPanelPress, bool) {
 	active := c.activeSample(frame, activePID)
+	c.attempted = make(map[uint32]watchSample)
 	// A new press restarts from the top when the owner manually focused a
 	// different session (or nothing tracked) since the last navigation.
 	if activePID == 0 || !watchSameClickSession(active, c.last) {
 		c.seen = make(map[uint32]watchSample)
 	}
-	return c.advance(frame, current, activePID, foreground, active)
+	return c.advance(frame, current, activePID, foreground, active, true)
 }
 
 // nextAfterFailure continues the same press after a candidate's desktop pull
 // failed. It must not apply the new-press reset: the failed row is already in
 // seen, and resetting would select it again (the rotation would dead-end).
 func (c *watchAttentionCycle) nextAfterFailure(frame watchPanelFrame, current string, activePID uint32, foreground uintptr) (watchPanelPress, bool) {
-	return c.advance(frame, current, activePID, foreground, c.activeSample(frame, activePID))
+	return c.advance(frame, current, activePID, foreground, c.activeSample(frame, activePID), false)
 }
 
 func (c *watchAttentionCycle) activeSample(frame watchPanelFrame, activePID uint32) watchSample {
@@ -198,7 +200,7 @@ func (c *watchAttentionCycle) activeSample(frame watchPanelFrame, activePID uint
 	return active
 }
 
-func (c *watchAttentionCycle) advance(frame watchPanelFrame, current string, activePID uint32, foreground uintptr, active watchSample) (watchPanelPress, bool) {
+func (c *watchAttentionCycle) advance(frame watchPanelFrame, current string, activePID uint32, foreground uintptr, active watchSample, wrap bool) (watchPanelPress, bool) {
 	if c.seen == nil {
 		c.seen = make(map[uint32]watchSample)
 	}
@@ -210,16 +212,24 @@ func (c *watchAttentionCycle) advance(frame watchPanelFrame, current string, act
 		}
 	}
 	p, ok := watchNextAttentionTarget(remaining, current, activePID, foreground)
-	if !ok && !frame.Menu {
+	if !ok && !frame.Menu && (wrap || len(c.seen) > len(c.attempted)) {
 		c.seen = make(map[uint32]watchSample)
+		remaining.Rows = append([]watchEntry(nil), frame.Rows...)
+		for i, row := range remaining.Rows {
+			if tried, exists := c.attempted[row.Sample.PID]; exists && watchSameClickSession(tried, row.Sample) {
+				remaining.Rows[i].Parked = true
+				c.seen[row.Sample.PID] = tried
+			}
+		}
 		if activePID != 0 {
 			c.seen[activePID] = active
 		}
-		p, ok = watchNextAttentionTarget(frame, current, activePID, foreground)
+		p, ok = watchNextAttentionTarget(remaining, current, activePID, foreground)
 	}
 	if ok {
 		c.last = p.Row.Sample
 		c.seen[p.Row.Sample.PID] = p.Row.Sample
+		c.attempted[p.Row.Sample.PID] = p.Row.Sample
 	}
 	return p, ok
 }

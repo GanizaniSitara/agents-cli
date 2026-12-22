@@ -391,6 +391,13 @@ func shelfResolve(s watchSample) (shelfEntry, error) {
 			return e, errors.New("Codex account/profile is unknown")
 		}
 		id := firstNonEmpty(resumeThread(commandLine(s.AgentPID)), s.ThreadID, s.SessionID)
+		if s.Reason == "usage limit / quota" && id == "" {
+			r, err := shelfQuotaTranscript(s)
+			if err != nil {
+				return e, err
+			}
+			id, e.Directory = r.Conversation, r.Directory
+		}
 		if id != "" && shelfUUID.FindString(id) == id {
 			e.Conversation = id
 			e.Args = []string{"resume", id}

@@ -14,16 +14,17 @@ type watchAgents struct {
 }
 
 var (
-	contextRemaining = regexp.MustCompile(`(?i)\b(?:context|ctx)\s+(\d{1,3})%\s+left\b|\b(\d{1,3})%\s+(?:context|ctx)\s+left\b`)
-	agentFraction    = regexp.MustCompile(`(?i)\b(\d+)\s*/\s*(\d+)\s+(?:sub-?agents?|agents?)\s+running\b`)
-	agentTotal       = regexp.MustCompile(`(?i)\b(\d+)\s+(?:sub-?agents?|agents?)\b`)
-	agentRunning     = regexp.MustCompile(`(?i)\b(\d+)\s+(?:sub-?agents?|agents?)\s+(?:still\s+)?running\b|\b(\d+)\s+running\s+(?:sub-?agents?|agents?)\b`)
-	agentSummary     = regexp.MustCompile(`(?i)\bagents?:?\s+(\d+)\s*\(\s*(\d+)\s+running\s*\)`)
-	quotaAlert       = regexp.MustCompile(`(?i)^(?:you(?:'ve|’ve) (?:hit|reached) (?:your |the )?(?:usage|rate|weekly|monthly|session|token|credit) limit|you(?:'re|’re) out of (?:usage|credits|tokens)|(?:usage|rate|weekly|monthly|session|token|credit) limit (?:reached|exceeded)|quota (?:exceeded|exhausted)|out of quota|insufficient credits)`)
-	completionBanner = regexp.MustCompile(`(?i)^(?:task (?:complete|completed)|all done|completed successfully|work complete)[.!]?$`)
-	policyBlock      = regexp.MustCompile(`(?i)^(?:(?:this |the )?(?:request|command|tool|action|operation|execution|model) (?:is |was |has been )?(?:blocked|denied|disallowed|not allowed|disabled).{0,100}\bpolicy\b|(?:blocked|denied|disallowed) by (?:your |the |an? )?(?:(?:organization|organisation|enterprise|security|admin|administrator)\S* )?policy\b|policy (?:violation|denied|blocked)\b)`)
-	quotaExhausted   = regexp.MustCompile(`(?i)^(?:you have (?:exhausted|exceeded) (?:your |the )?(?:premium |monthly |weekly |daily )?(?:requests?|usage|credits?|tokens?|quota)\b|you have reached (?:your |the )?(?:premium |monthly |weekly |daily )?(?:request|usage|credit|token) (?:limit|quota)\b|you(?:'ve|’ve) hit your limit\b|you have no (?:premium requests|credits|tokens) left\b|(?:no|not enough) (?:remaining )?(?:credits|tokens|premium requests)\b|(?:premium )?request (?:limit|quota) (?:reached|exceeded|exhausted)\b)`)
-	ownerQuestion    = regexp.MustCompile(`(?i)\b(?:do you|would you|could (?:you|i|we)|can (?:you|i|we)|may (?:i|we)|should (?:i|we)|shall (?:i|we)|which|what|how|when|where|who|does (?:that|this)|is (?:it|that|this)|are you)\b[^?]*\?`)
+	contextRemaining      = regexp.MustCompile(`(?i)\b(?:context|ctx)\s+(\d{1,3})%\s+left\b|\b(\d{1,3})%\s+(?:context|ctx)\s+left\b`)
+	agentFraction         = regexp.MustCompile(`(?i)\b(\d+)\s*/\s*(\d+)\s+(?:sub-?agents?|agents?)\s+running\b`)
+	agentTotal            = regexp.MustCompile(`(?i)\b(\d+)\s+(?:sub-?agents?|agents?)\b`)
+	agentRunning          = regexp.MustCompile(`(?i)\b(\d+)\s+(?:sub-?agents?|agents?)\s+(?:still\s+)?running\b|\b(\d+)\s+running\s+(?:sub-?agents?|agents?)\b`)
+	agentSummary          = regexp.MustCompile(`(?i)\bagents?:?\s+(\d+)\s*\(\s*(\d+)\s+running\s*\)`)
+	quotaAlert            = regexp.MustCompile(`(?i)^(?:you(?:'ve|’ve) (?:hit|reached) (?:your |the )?(?:usage|rate|weekly|monthly|session|token|credit) limit|you(?:'re|’re) out of (?:usage|credits|tokens)|(?:usage|rate|weekly|monthly|session|token|credit) limit (?:reached|exceeded)|quota (?:exceeded|exhausted)|out of quota|insufficient credits)`)
+	completionBanner      = regexp.MustCompile(`(?i)^(?:task (?:complete|completed)|all done|completed successfully|work complete)[.!]?$`)
+	codexCompletionFooter = regexp.MustCompile(`^Worked for (?:[0-9]+[hms] *)+ • [0-9]{2}:[0-9]{2}$`)
+	policyBlock           = regexp.MustCompile(`(?i)^(?:(?:this |the )?(?:request|command|tool|action|operation|execution|model) (?:is |was |has been )?(?:blocked|denied|disallowed|not allowed|disabled).{0,100}\bpolicy\b|(?:blocked|denied|disallowed) by (?:your |the |an? )?(?:(?:organization|organisation|enterprise|security|admin|administrator)\S* )?policy\b|policy (?:violation|denied|blocked)\b)`)
+	quotaExhausted        = regexp.MustCompile(`(?i)^(?:you have (?:exhausted|exceeded) (?:your |the )?(?:premium |monthly |weekly |daily )?(?:requests?|usage|credits?|tokens?|quota)\b|you have reached (?:your |the )?(?:premium |monthly |weekly |daily )?(?:request|usage|credit|token) (?:limit|quota)\b|you(?:'ve|’ve) hit your limit\b|you have no (?:premium requests|credits|tokens) left\b|(?:no|not enough) (?:remaining )?(?:credits|tokens|premium requests)\b|(?:premium )?request (?:limit|quota) (?:reached|exceeded|exhausted)\b)`)
+	ownerQuestion         = regexp.MustCompile(`(?i)\b(?:do you|would you|could (?:you|i|we)|can (?:you|i|we)|may (?:i|we)|should (?:i|we)|shall (?:i|we)|which|what|how|when|where|who|does (?:that|this)|is (?:it|that|this)|are you)\b[^?]*\?`)
 )
 
 func watchContext(lines []string) string {
@@ -221,7 +222,8 @@ func watchPhase(tool string, lines []string, state string) (string, string) {
 		return "review", "review / check requested"
 	}
 	if state == "idle" {
-		if completionBanner.MatchString(watchLastOutput(tail)) {
+		last := watchLastOutput(tail)
+		if completionBanner.MatchString(last) || (tool == "codex" && codexCompletionFooter.MatchString(last)) {
 			return "finished", "finished"
 		}
 		return "idle", "idle / check"
