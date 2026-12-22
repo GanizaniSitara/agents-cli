@@ -51,7 +51,7 @@ func TestCopilotScreens(t *testing.T) {
 		{"idle", "", "/ commands · ? help · tab next tab", "idle"},
 		{"working", "", "◎ Working esc interrupt    Auto → GPT-5.4 mini", "busy"},
 		{"queued draft", " pending text", "◉ Working esc interrupt · ctrl+enter enqueue", "busy"},
-		{"draft", " Thinking: Allow access?", "@ files · # issues", "prompt"},
+		{"draft", " Thinking: Allow access?", "@ files · # issues", "idle"},
 		{"picker", " Search models…", "↑/↓ to navigate · enter to select · esc to cancel", "prompt"},
 		{"permission", " Yes", "↑/↓ navigate · Enter confirm · Esc cancel", "prompt"},
 	} {
@@ -67,7 +67,7 @@ func TestCopilotScreens(t *testing.T) {
 			if s.State != tc.want || s.Title != "Windows PowerShell" {
 				t.Fatalf("screen = %+v, want %s", s, tc.want)
 			}
-			if waitCanIdle(s.Tool, lines) != (tc.want == "idle") {
+			if waitCanIdle(s.Tool, lines) != (tc.want == "idle" && tc.draft == "") {
 				t.Fatal("stable busy/menu/draft must not finish wait as idle")
 			}
 		})
@@ -132,7 +132,7 @@ func TestCopilotSendWithFakeConsole(t *testing.T) {
 					return nil
 				},
 				peek: func(pid uint32, above int) (*peekResult, error) {
-					if outcome == "muted" {
+					if outcome == "muted" && pasted {
 						t.Fatal("muted console polled")
 					}
 					if pid != 42 || above != 0 {

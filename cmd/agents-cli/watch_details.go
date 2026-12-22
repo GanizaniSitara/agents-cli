@@ -240,20 +240,12 @@ func watchCodexQuestion(lines []string) bool {
 var ownerReview = regexp.MustCompile(`(?im)^\s*(?:•\s*)?(?:try\s*:|(?:please\s+)?(?:review|check|verify|test|try)\s+|(?:ready|available)\s+for\s+(?:your\s+)?(?:review|checking|testing)\b)`)
 
 func watchCodexReply(lines []string) string {
-	if codexComposerState(lines) == "" {
+	composer, ok := screenComposer("codex", lines)
+	if !ok {
 		return ""
 	}
-	tail := trimBlankTail(lines)
-	end := -1
-	for i := len(tail) - 2; i >= 0; i-- {
-		if strings.HasPrefix(strings.TrimSpace(tail[i]), "›") {
-			end = i
-			break
-		}
-	}
-	if end < 0 {
-		return ""
-	}
+	tail := lines
+	end := composer.start
 	start := -1
 	for i := 0; i < end; i++ {
 		text := strings.TrimSpace(tail[i])

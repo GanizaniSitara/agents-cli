@@ -12,8 +12,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"golang.org/x/sys/windows"
 )
 
 const sendAuditLimit = 4 << 20
@@ -222,40 +220,13 @@ func auditKeyDispatch(pid uint32, tool, key string) error {
 	return nil
 }
 
-// A short cross-process lock protects append and rotation. Failure is bounded;
-// callers refuse before delivery if an attempt cannot be recorded.
-func withSendAuditLock(path string, fn func() error) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
-	}
-	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	var overlap windows.Overlapped
-	deadline := time.Now().Add(250 * time.Millisecond)
-	for {
-		err = windows.LockFileEx(windows.Handle(lock.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &overlap)
-		if err == nil {
-			break
-		}
-		if err != windows.ERROR_LOCK_VIOLATION || time.Now().After(deadline) {
-			return err
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	defer windows.UnlockFileEx(windows.Handle(lock.Fd()), 0, 1, 0, &overlap)
-	return fn()
-}
-
 func appendSendAudit(path string, record sendAuditRecord) error {
 	b, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
 	b = append(b, '\n')
-	return withSendAuditLock(path, func() error {
+	return withFileLock(path, func() error {
 		if info, err := os.Stat(path); err == nil && info.Size()+int64(len(b)) > sendAuditLimit {
 			previous := strings.TrimSuffix(path, ".jsonl") + ".previous.jsonl"
 			if err := os.Remove(previous); err != nil && !os.IsNotExist(err) {
@@ -290,7 +261,7 @@ func cmdSends(args []string) error {
 	}
 	records := []sendAuditRecord{}
 	path := sendsPath()
-	err = withSendAuditLock(path, func() error {
+	err = withFileLock(path, func() error {
 		for _, name := range []string{strings.TrimSuffix(path, ".jsonl") + ".previous.jsonl", path} {
 			f, err := os.Open(name)
 			if os.IsNotExist(err) {

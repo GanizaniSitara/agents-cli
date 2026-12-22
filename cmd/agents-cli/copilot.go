@@ -26,11 +26,8 @@ func copilotState(lines []string) string {
 	if agents := watchAgentDetails("copilot", tail); agents.Running != nil && *agents.Running > 0 {
 		return "busy"
 	}
-	if draft, ok := copilotComposer(tail); ok {
-		if draft == "" {
-			return "idle"
-		}
-		return "prompt"
+	if _, ok := copilotComposer(tail); ok {
+		return "idle"
 	}
 	return "unknown"
 }
@@ -40,14 +37,14 @@ func copilotState(lines []string) string {
 // agy frames other rows (e.g. background tasks) below the composer, so try
 // each adjacent pair of rules from the bottom up.
 func copilotComposer(lines []string) (string, bool) {
-	draft, _, ok := copilotComposerEnd(lines)
-	return draft, ok
+	composer, ok := screenComposer("copilot", lines)
+	return composer.draft, ok
 }
 
 func copilotLiveFooter(lines []string) []string {
 	tail := trimBlankTail(lines)
-	if _, bottom, ok := copilotComposerEnd(tail); ok {
-		return tail[bottom+1:]
+	if composer, ok := screenComposer("copilot", tail); ok {
+		return tail[composer.end:]
 	}
 	if len(tail) > 0 {
 		return tail[len(tail)-1:]
@@ -55,35 +52,14 @@ func copilotLiveFooter(lines []string) []string {
 	return nil
 }
 
-func copilotComposerEnd(lines []string) (string, int, bool) {
-	bottom := -1
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.TrimSpace(lines[i])
-		if len([]rune(line)) < 3 || strings.Trim(line, "─━") != "" {
-			continue
-		}
-		if bottom < 0 || i+1 >= bottom {
-			bottom = i
-			continue
-		}
-		first := strings.TrimSpace(lines[i+1])
-		if !strings.HasPrefix(first, "❯") && !strings.HasPrefix(first, ">") {
-			bottom = i
-			continue
-		}
-		draft := []string{strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(first, "❯"), ">"))}
-		for _, row := range lines[i+2 : bottom] {
-			draft = append(draft, strings.TrimSpace(row))
-		}
-		return strings.TrimSpace(strings.Join(draft, "\n")), bottom, true
-	}
-	return "", -1, false
-}
-
 func waitCanIdle(tool string, lines []string) bool {
 	// Copilot's spinner can pause during a request, and menus can stay stable
 	// indefinitely. For it, require both stability and an empty idle composer.
-	return tool != "copilot" || copilotState(lines) == "idle"
+	if tool != "copilot" {
+		return true
+	}
+	draft, ok := copilotComposer(lines)
+	return ok && draft == "" && copilotState(lines) == "idle"
 }
 
 // Bracketed paste prevents embedded newlines and slash-command completion from
@@ -131,14 +107,15 @@ var liveCopilotConsole = copilotConsole{
 }
 
 func (c copilotConsole) send(s *Session, text string, enter bool) (bool, error) {
-	if !s.PollingMuted {
-		r, err := c.peek(s.PID, 0)
-		if err != nil {
-			return false, err
-		}
-		if copilotMenu(r.Lines) || copilotState(r.Lines) == "busy" {
-			return false, fmt.Errorf("Copilot is busy or showing a menu; inspect tail and use wait or key before sending")
-		}
+	r, err := c.peek(s.PID, 0)
+	if err != nil {
+		return false, err
+	}
+	if copilotMenu(r.Lines) || copilotState(r.Lines) == "busy" {
+		return false, fmt.Errorf("Copilot is busy or showing a menu; inspect tail and use wait or key before sending")
+	}
+	if err := guardComposerDraft("copilot", r.Lines); err != nil {
+		return false, err
 	}
 	if err := c.paste(s.PID, text); err != nil {
 		return false, err
@@ -204,7 +181,7 @@ func (c copilotConsole) send(s *Session, text string, enter bool) (bool, error) 
 		if (ok && draft == "" && (state == "busy" || state == "idle")) || menu {
 			return true, nil
 		}
-		if ok && draft != "" && !menu && state == "prompt" && retries < 3 && c.now().Before(deadline) {
+		if ok && draft != "" && !menu && state == "idle" && retries < 3 && c.now().Before(deadline) {
 			retries++
 			c.sleep(backoff)
 			if backoff < 2*time.Second {

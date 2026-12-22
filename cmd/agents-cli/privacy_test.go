@@ -100,7 +100,7 @@ func TestMain(m *testing.M) {
 func TestDetachedPromptUsesPipe(t *testing.T) {
 	t.Setenv("AGENTS_CLI_TEST_PIPE", "1")
 	text := strings.Repeat(privateTestText, 100)
-	for _, args := range [][]string{{"inject", "123", "0"}, {"copilot-paste", "123"}} {
+	for _, args := range [][]string{{"inject", fmt.Sprint(os.Getpid()), "0"}, {"copilot-paste", fmt.Sprint(os.Getpid())}} {
 		out, err := runHelperInput(text, args...)
 		if err != nil {
 			t.Fatal(err)

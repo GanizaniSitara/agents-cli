@@ -42,31 +42,15 @@ func watchRenameComposerEmpty(tool string, lines []string) bool {
 		return false
 	}
 	if tool == "claude" {
-		return framedDraftState(tool, lines) == "idle"
+		composer, ok := screenComposer(tool, lines)
+		return ok && strings.HasPrefix(strings.TrimSpace(lines[composer.start]), "───") && composer.draft == ""
 	}
 	if tool == "agy" || tool == "copilot" {
 		draft, ok := copilotComposer(lines)
 		return ok && draft == ""
 	}
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.TrimSpace(lines[i])
-		if strings.HasPrefix(line, "›") {
-			if line == "› Ask Codex to do anything" {
-				return true
-			}
-			if line != "›" {
-				return false
-			}
-			// A multiline draft can start on the row below an empty marker.
-			for _, next := range lines[i+1:] {
-				if row := strings.TrimSpace(next); row != "" {
-					return strings.HasPrefix(strings.ToLower(row), "gpt-") || strings.Contains(row, "? for shortcuts")
-				}
-			}
-			return true
-		}
-	}
-	return false
+	composer, ok := screenComposer(tool, lines)
+	return ok && composer.draft == ""
 }
 
 func watchHarnessRenameConfirmed(tool, name string, lines []string) bool {
@@ -95,13 +79,8 @@ func watchHarnessRenameConfirmed(tool, name string, lines []string) bool {
 	}
 	// The live composer is not transcript: Copilot's empty prompt shows a
 	// "❯ Type @ to mention files…" placeholder that would read as a new command.
-	if _, bottom, ok := copilotComposerEnd(lines); ok {
-		for top := bottom - 1; top >= 0; top-- {
-			if t := strings.TrimSpace(lines[top]); len([]rune(t)) >= 3 && strings.Trim(t, "─━") == "" {
-				lines = lines[:top]
-				break
-			}
-		}
+	if composer, ok := screenComposer("copilot", lines); ok {
+		lines = lines[:composer.start]
 	}
 	command := ""
 	confirmed := false
@@ -409,23 +388,15 @@ func watchApplyReviewedName(review watchNameReview) error {
 // draft with the caret at Home will also pass this first check, so the
 // sender must verify the entire staged command before pressing Enter.
 func claudeRenameFrame(lines []string) (string, int, bool) {
-	normalized := append([]string(nil), lines...)
-	for i, line := range normalized {
-		text := strings.TrimSpace(line)
-		if strings.HasPrefix(text, "───") && strings.HasSuffix(text, "─") {
-			normalized[i] = "────────"
-		}
-	}
-	draft, bottom, ok := copilotComposerEnd(normalized)
+	composer, ok := screenComposer("claude", lines)
 	if !ok {
 		return "", 0, false
 	}
-	for i := bottom - 1; i >= 0; i-- {
-		if normalized[i] == "────────" {
-			return draft, i + 2, true
-		}
+	top := strings.TrimSpace(lines[composer.start])
+	if !strings.HasPrefix(top, "───") || !strings.HasSuffix(top, "─") {
+		return "", 0, false
 	}
-	return "", 0, false
+	return composer.draft, composer.start + 2, true
 }
 func claudeRenameReady(r *peekResult) bool {
 	draft, row, ok := claudeRenameFrame(r.Lines)

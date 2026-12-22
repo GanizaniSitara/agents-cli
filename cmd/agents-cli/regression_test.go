@@ -74,3 +74,16 @@ func TestLiteralMessageAfterSeparator(t *testing.T) {
 		t.Fatalf("literal text changed: %#v %v", p, err)
 	}
 }
+
+func TestWideConsoleCellsPreserveComposerRows(t *testing.T) {
+	cells := []consoleCell{
+		{'中', 0x100}, {'中', 0x200}, {0xd83d, 0x100}, {0xde03, 0x200},
+		{'─', 0}, {'─', 0}, {'─', 0}, {'─', 0},
+		{'❯', 0}, {' ', 0}, {'x', 0}, {' ', 0},
+		{'─', 0}, {'─', 0}, {'─', 0}, {'─', 0},
+	}
+	lines := decodeConsoleRows(cells, 4)
+	if !reflect.DeepEqual(lines, []string{"中😃", "────", "❯ x", "────"}) || guessState("claude", lines) != "idle" {
+		t.Fatal(lines)
+	}
+}

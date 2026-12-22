@@ -20,6 +20,37 @@ func TestWatchForegroundSubmissionBypassesScreenCache(t *testing.T) {
 	}
 }
 
+func TestWatchDirtyEventsMatchBothWindowIdentities(t *testing.T) {
+	sample := watchSample{HWND: 100, ConsoleHWND: 200}
+	for _, hwnd := range []uintptr{100, 200} {
+		if !watchScreenDirty(sample, map[uintptr]bool{hwnd: true}) {
+			t.Fatalf("event on HWND %d did not invalidate tab", hwnd)
+		}
+	}
+	if watchScreenDirty(sample, map[uintptr]bool{300: true}) {
+		t.Fatal("unrelated tab invalidated cache")
+	}
+}
+
+func TestSubmissionIgnoresQuotedTranscriptOutsideCursor(t *testing.T) {
+	lines := []string{"> run the task", "Thinking about run the task", "output", "› "}
+	if hasUnsubmittedInput("run the task", lines, 3) || hasUnsubmittedInput("run the task", lines, -1) {
+		t.Fatal("quoted transcript treated as input")
+	}
+	lines[3] = "› run the task"
+	if !hasUnsubmittedInput("run the task", lines, 3) {
+		t.Fatal("cursor draft missed")
+	}
+	for _, line := range []string{"Thinking about the result", "Working (from an example)", "The spinner was ⠋ yesterday"} {
+		if spinnerRe.MatchString(line) {
+			t.Fatalf("transcript matched busy marker: %q", line)
+		}
+	}
+	if !spinnerRe.MatchString("⠋ Thinking") || !spinnerRe.MatchString("esc to interrupt") {
+		t.Fatal("active marker missed")
+	}
+}
+
 func TestWatchFocusedReadPrecedesBackgroundWithoutReorderingRest(t *testing.T) {
 	sessions := []Session{{PID: 1}, {PID: 2}, {PID: 3}, {PID: 4}}
 	ordered := watchPreferRead(sessions, 3)
@@ -42,18 +73,30 @@ func TestWatchFocusedReadPrecedesBackgroundWithoutReorderingRest(t *testing.T) {
 
 func TestWatchReadTimeoutCooldownIsPerConsoleAndBounded(t *testing.T) {
 	now := time.Now()
-	until := now.Add(30 * time.Second)
-	if !watchReadCoolingDown(10, 10, now, until) {
-		t.Fatal("timed-out console not cooled down")
+	c := watchCooldowns{}
+	c.deferRead(10, "a", false, now)
+	c.deferRead(11, "b", false, now.Add(time.Second))
+	raw, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if watchReadCoolingDown(11, 10, now, until) {
-		t.Fatal("healthy console delayed")
+	var restarted watchCooldowns
+	if err = json.Unmarshal(raw, &restarted); err != nil {
+		t.Fatal(err)
 	}
-	if watchReadCoolingDown(10, 10, until, until) {
-		t.Fatal("console never retried")
+	if !restarted.active(10, "a", now) || !restarted.active(11, "b", now) || restarted.active(12, "c", now) {
+		t.Fatal(restarted)
 	}
-	if watchReadCoolingDown(10, 0, now, until) {
-		t.Fatal("ordinary startup cooled down")
+	if restarted.active(10, "a", now.Add(30*time.Second)) || !restarted.active(11, "b", now.Add(30*time.Second)) {
+		t.Fatal("deadlines changed on restart")
+	}
+	for _, delay := range []time.Duration{30, 60, 120, 240, 300, 300} {
+		if got := c.deferRead(12, "c", true, now); got.Until.Sub(now) != delay*time.Second {
+			t.Fatal(got)
+		}
+	}
+	if c.active(12, "replacement", now) {
+		t.Fatal("reused PID inherited backoff")
 	}
 }
 
@@ -185,7 +228,7 @@ func TestWatchReaderFailureRetainsIdentityWithoutFalseState(t *testing.T) {
 		if e.Sample.PID != pid || e.Sample.RootStarted != "root" || e.Sample.HWND != uintptr(pid) {
 			t.Fatal("identity lost")
 		}
-		if e.Sample.State != "unknown" || e.Sample.Phase != "unknown" || e.Stopped || e.Attention || e.Sample.Working || e.Sample.PendingQuestions != 0 || e.Sample.Agents.Running != nil {
+		if e.Sample.State != "unknown" || e.Sample.Phase != "unknown" || !e.Stopped || !e.Attention || e.Sample.Working || e.Sample.PendingQuestions != 0 || e.Sample.Agents.Running != nil {
 			t.Fatalf("unavailable reader claims live status: %+v", e)
 		}
 	}
@@ -214,5 +257,83 @@ func TestWatchRestartSkipsHungConsoleWithoutDroppingSessions(t *testing.T) {
 		if len(ordered) != 4 || ordered[0].PID != 1 {
 			t.Fatal("missing/last cursor lost sessions")
 		}
+	}
+}
+
+func TestReaderCooldownAndDesktopRecovery(t *testing.T) {
+	for _, stage := range []string{"read.attach", "read.title", "read.open", "read.bounds", "read.screen", "read", "read.runtime", "read.window", "read.desktop", "desktop", "read.classify", "discovery"} {
+		now := time.Now()
+		e := &watchReaderError{Code: "WR104", Stage: stage, PID: 17, Time: now}
+		retry := watchDesktopRetry(e)
+		if stage == "read.desktop" || stage == "desktop" {
+			if retry.Sub(now) != 30*time.Second {
+				t.Fatalf("%s: desktop breaker %v", stage, retry)
+			}
+		} else if !retry.IsZero() {
+			t.Fatal("unrelated failure suppressed desktop", stage)
+		}
+		got := watchConsoleTimeout(e)
+		want := map[string]uint32{"read.attach": 17, "read.title": 17, "read.open": 17, "read.bounds": 17, "read.screen": 17}[stage]
+		if got != want {
+			t.Errorf("%s: %d", stage, got)
+		}
+	}
+	old := watchEntry{Sample: watchSample{RootStarted: "first", HWND: 42, Desktop: "Desktop 2", DesktopID: "two"}}
+	s := watchSample{RootStarted: "first", HWND: 42}
+	restoreWatchDesktop(&s, &old)
+	if s.DesktopID != "two" || s.Desktop != "Desktop 2" {
+		t.Fatal(s)
+	}
+	s.RootStarted, s.Desktop, s.DesktopID = "new", "", ""
+	restoreWatchDesktop(&s, &old)
+	if s.DesktopID != "" {
+		t.Fatal("inherited reused PID's desktop")
+	}
+}
+
+func TestDiscoveryProgressBeforeEachCommandRead(t *testing.T) {
+	m := procMap{11: {PID: 11, Name: "node.exe"}, 12: {PID: 12, Name: "cmd.exe"}, 13: {PID: 13, Name: "unrelated.exe"}}
+	seen := map[uint32]int{}
+	err := m.fillCmd(func(pid uint32) error { seen[pid]++; return nil })
+	if err != nil || seen[11] != 1 || seen[12] != 1 || len(seen) != 2 {
+		t.Fatal(seen, err)
+	}
+	stop := fmt.Errorf("closed progress pipe")
+	for _, p := range m {
+		p.Cmd = "unread"
+	}
+	if err = m.fillCmd(func(uint32) error { return stop }); err != stop {
+		t.Fatal(err)
+	}
+	for _, p := range m {
+		if p.Cmd != "unread" {
+			t.Fatal("continued after progress failure")
+		}
+	}
+}
+
+func TestPruneWatcherPIDCaches(t *testing.T) {
+	alive := map[uint32]string{2: "live"}
+	screens := map[uint32]watchSample{1: {}, 2: {RootStarted: "live"}}
+	policy := watchPolicyAttempts{1: "gone", 2: "live"}
+	mirrors := map[uint32]completedMirror{1: {"gone", "old"}, 2: {"live", "keep"}}
+	pruneMissingPIDs(screens, alive)
+	pruneMissingPIDs(policy, alive)
+	pruneMissingPIDs(mirrors, alive)
+	if len(screens) != 1 || screens[2].RootStarted != "live" || len(policy) != 1 || policy[2] != "live" || len(mirrors) != 1 || mirrors[2].marker != "keep" {
+		t.Fatal(screens, policy, mirrors)
+	}
+}
+func TestWatchFailurePublishedBeforeScanCompletion(t *testing.T) {
+	var received watchBatch
+	err := watchPublishFailure(watchBatch{Stage: "read.screen", ReadingPID: 42, ReadingRoot: "root"}, watchReaderError{Code: "WR108", PID: 42}, func(v any) error {
+		received = v.(watchBatch)
+		return nil
+	})
+	if err != nil || !received.Partial || received.ReadingPID != 42 || received.ReadingRoot != "root" || len(received.Failures) != 1 || received.Failures[0].Code != "WR108" {
+		t.Fatalf("failure lost before final scan: %+v, %v", received, err)
+	}
+	if watchPublishFailure(watchBatch{}, watchReaderError{}, func(any) error { return fmt.Errorf("closed") }) == nil {
+		t.Fatal("publication error ignored")
 	}
 }
