@@ -34,11 +34,31 @@ func vibePermissionKey(lines []string) string {
 	return ""
 }
 
+// Vibe's ask_user_question widget parks the turn on the owner: the status
+// line reads "User input required…" (braille spinner glyphs and all) and a
+// framed question box replaces the composer. Both mean waiting for input,
+// not working — detect them before any spinner heuristic sees the glyphs.
+func vibeQuestionWait(lines []string) bool {
+	for _, raw := range lines {
+		text := strings.TrimSpace(raw)
+		if strings.Contains(text, "User input required") {
+			return true
+		}
+		if strings.Contains(text, "↑↓/jk navigate") && strings.Contains(text, "Enter select") {
+			return true
+		}
+	}
+	return false
+}
+
 // Current Vibe frames its composer with a named mode rule. Reuse the framed
 // composer reader so a typed draft is a wait, rather than an unknown screen.
 // Return empty when the frame is absent and let the shared heuristic handle
 // startup logos and standalone permission dialogs.
 func vibeState(lines []string) string {
+	if vibeQuestionWait(lines) {
+		return "prompt"
+	}
 	if copilotMenu(lines) {
 		return "prompt"
 	}

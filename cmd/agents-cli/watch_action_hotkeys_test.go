@@ -1,6 +1,29 @@
 package main
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
+
+func TestCompletedCodexRemainsVisibleOutsideAttentionCycle(t *testing.T) {
+	lines := []string{"• I opened the exact pair.", "", "  Worked for 54s • 09:46", "", "› Ask Codex to do anything", "", "  GPT-6.2 low · ~ · Context 83% left", "  ← for agents · ? for shortcuts"}
+	phase, _ := watchPhase("codex", lines, "idle")
+	if phase != "finished" {
+		t.Fatalf("phase = %s", phase)
+	}
+	s := watchSample{Session: Session{PID: 7, Tool: "codex", State: "idle"}, Phase: phase, HWND: 1}
+	w := newWatchTracker(0)
+	w.observe(s, time.Now())
+	w.observe(s, time.Now())
+	if len(w.panelRows()) != 1 || len(w.rows()) != 0 || w.entries[7].nextSessionEligible(true) {
+		t.Fatal("completed session should appear only in the live inventory")
+	}
+	s.PendingQuestions = 1
+	w.observe(s, time.Now())
+	if len(w.rows()) != 1 || !w.entries[7].nextSessionEligible(false) {
+		t.Fatal("fresh question must restore attention eligibility")
+	}
+}
 
 func TestAttentionShortcutCanLeaveBusyMailForUnknownSessions(t *testing.T) {
 	rows := []watchEntry{}
@@ -111,6 +134,9 @@ func TestAttentionRotationAdvancesPastFailedPull(t *testing.T) {
 	p3, ok := cycle.nextAfterFailure(frame, "here", 0, 0)
 	if !ok || p3.Row.Sample.PID != 3 {
 		t.Fatalf("expected candidate 3, got %+v %v", p3, ok)
+	}
+	if _, ok := cycle.nextAfterFailure(frame, "here", 0, 0); ok {
+		t.Fatal("one press retried an unreachable tab after exhausting the rotation")
 	}
 	// With a tracked foreground session active, a failed pull must also
 	// advance (the new-press reset in next() must not fire mid-press).

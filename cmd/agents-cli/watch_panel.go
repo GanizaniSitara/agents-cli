@@ -272,6 +272,7 @@ func watchPanel(a *watchApp) error {
 	var previousSelection watchPanelPress
 	var pendingShortcut watchPanelPress
 	pendingFirstRow := false
+	var firstRowForeground uintptr
 	var attentionCycle watchAttentionCycle
 	dragging := false
 	popupOpen := false
@@ -474,6 +475,20 @@ func watchPanel(a *watchApp) error {
 				}
 				if result.Problem != "" {
 					a.logClick(request.Press, request.ReleaseY, watchReadTarget(request.Press.Row.Sample), result.Problem, false, false)
+					if request.Press.Trigger == "first-row-shortcut" && !pendingShortcut.Active && !prefs.visible && !pressed.Active && !dragging && (result.Problem == "terminal-tab-not-found" || result.Problem == "terminal-tab-ambiguous") {
+						foreground, _, _ := watchUser.NewProc("GetForegroundWindow").Call()
+						if foreground == firstRowForeground {
+							var activePID uint32
+							if row, ok := foregroundTarget(); ok {
+								activePID = row.Sample.PID
+							}
+							if next, ok := attentionCycle.nextAfterFailure(painted, currentDesktop, activePID, foreground); ok {
+								next.Time, next.Trigger = time.Now(), request.Press.Trigger
+								pendingShortcut, pendingFirstRow = next, true
+								watchUser.NewProc("SetTimer").Call(window, 3, 25, 0)
+							}
+						}
+					}
 					return 0
 				}
 				if a.activateWatchRowSelected(request.Press, request.ReleaseY, theme, true) == "activation-requested" && request.Press.Trigger == "first-row-shortcut" {
@@ -515,6 +530,7 @@ func watchPanel(a *watchApp) error {
 					p.Trigger = "first-row-shortcut"
 					a.logClick(p, p.Y, watchReadTarget(p.Row.Sample), "shortcut-received", false, false)
 					pendingShortcut, pendingFirstRow = p, true
+					firstRowForeground = foreground
 					watchUser.NewProc("SetTimer").Call(window, 3, 25, 0)
 				} else if !ok {
 					_ = watchAppendClick(a.dir, watchClickRecord{Time: time.Now(), Trigger: "first-row-shortcut", Outcome: "shortcut-no-eligible-target", ForegroundAfter: foreground, ForegroundPID: watchWindowPID(foreground)})
@@ -627,7 +643,7 @@ func watchPanel(a *watchApp) error {
 					// through to the next attention candidate and log each attempt.
 					for attempt := 0; attempt < len(rows)+1; attempt++ {
 						outcome := a.activateWatchRow(p, p.Y, theme)
-						if outcome != "desktop-move-failed" || !pendingFirstRow {
+						if !pendingFirstRow || (outcome != "desktop-move-failed" && outcome != "terminal-tab-not-found" && outcome != "terminal-tab-ambiguous") {
 							break
 						}
 						foreground, _, _ := watchUser.NewProc("GetForegroundWindow").Call()

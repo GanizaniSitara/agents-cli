@@ -127,6 +127,14 @@ func (w *watchTracker) observe(s watchSample, now time.Time) (notify bool) {
 		e.Changed = now
 	}
 	e.Sample = s
+	if s.completedWithoutAttention() {
+		if e.Busy {
+			e.Transition = "stopped"
+		}
+		e.Busy, e.Stopped, e.Attention = false, false, false
+		e.Candidate = time.Time{}
+		return false
+	}
 	if s.PendingQuestions > 0 {
 		// A live queue is already an explicit input request, even while its
 		// running footer changes. Screen stability cannot debounce this case.
@@ -199,6 +207,10 @@ func (w *watchTracker) dismiss(pid uint32) {
 
 func watchCanPark(s watchSample) bool {
 	return s.PID != 0
+}
+
+func (s watchSample) completedWithoutAttention() bool {
+	return s.Tool == "codex" && s.Phase == "finished" && s.State == "idle" && s.PendingQuestions == 0 && !s.Working && !s.Owner && !s.Ask
 }
 
 func (w *watchTracker) togglePark(s watchSample) bool {
