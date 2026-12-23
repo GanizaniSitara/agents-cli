@@ -1,3 +1,5 @@
+//go:build windows
+
 // agents-cli — ListAgents / SendMessage verbs for every agent TUI on this box.
 //
 // Claude Code's own mesh (ListAgents, SendMessage) only sees other Claude
