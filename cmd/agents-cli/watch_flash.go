@@ -1,3 +1,5 @@
+//go:build windows
+
 package main
 
 // Polling must not restart a flash that Windows stopped when read. Start only
