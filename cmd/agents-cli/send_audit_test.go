@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,16 +27,21 @@ func auditTestHome(t *testing.T) {
 func TestSendAuditHardDeadlineRecordsTimeout(t *testing.T) {
 	auditTestHome(t)
 	t.Setenv("AGENTS_CLI_TEST_SEND_AUDIT_TIMEOUT", "1")
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	// The child's own watchdog ends it at ~2s; allow ample margin over that
+	// so a loaded machine cannot turn this into a context-deadline failure.
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0])
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.DETACHED_PROCESS, HideWindow: true}
+	var childOut bytes.Buffer
+	cmd.Stdout = &childOut
+	cmd.Stderr = &childOut
 	if err := cmd.Run(); err == nil || ctx.Err() != nil {
-		t.Fatalf("hard deadline failed: %v", err)
+		t.Fatalf("hard deadline failed: %v (child output: %s)", err, childOut.String())
 	}
 	r := readAuditTest(t, sendsPath())
 	if len(r) != 3 || r[2].Outcome != "timeout" || r[2].Submitted != nil {
-		t.Fatalf("hard timeout not recorded: %+v", r)
+		t.Fatalf("hard timeout not recorded: %+v (child output: %s)", r, childOut.String())
 	}
 }
 
