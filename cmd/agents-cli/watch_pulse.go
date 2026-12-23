@@ -68,12 +68,21 @@ func watchPulseAppearance(style string, terminal bool) (alpha uintptr, noText bo
 	return 255, watchPulseStyle(style) != "Header"
 }
 
-func watchConfigurePulse(overlay uintptr, style string, terminal bool) {
+// watchConfigurePulse applies the pulse appearance to an overlay and reports
+// whether every setting took effect. SetPropW can fail with
+// ERROR_NOT_ENOUGH_MEMORY under session resource pressure; an overlay left
+// without its no-text prop would draw caption text over Terminal tabs, so the
+// caller must never pulse a half-configured overlay.
+func watchConfigurePulse(overlay uintptr, style string, terminal bool) bool {
 	alpha, noText := watchPulseAppearance(style, terminal)
 	if noText {
-		watchUser.NewProc("SetPropW").Call(overlay, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("AgentsCLIPulseNoText"))), 1)
+		ok, _, _ := watchUser.NewProc("SetPropW").Call(overlay, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("AgentsCLIPulseNoText"))), 1)
+		if ok == 0 {
+			return false
+		}
 	}
-	watchUser.NewProc("SetLayeredWindowAttributes").Call(overlay, 0, alpha, 2)
+	ok, _, _ := watchUser.NewProc("SetLayeredWindowAttributes").Call(overlay, 0, alpha, 2)
+	return ok != 0
 }
 
 func watchPulseBounds(target uintptr, style string) (watchRect, bool) {
@@ -106,6 +115,11 @@ func watchPulseWindow(sample watchSample, colour uintptr, style string) {
 		var overlay uintptr
 		defer func() {
 			if overlay != 0 {
+				// MSDN requires removing properties before destroying the
+				// window; do it explicitly rather than relying on the
+				// system's auto-cleanup.
+				watchUser.NewProc("RemovePropW").Call(overlay, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("AgentsCLIPulseColour"))))
+				watchUser.NewProc("RemovePropW").Call(overlay, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("AgentsCLIPulseNoText"))))
 				watchUser.NewProc("DestroyWindow").Call(overlay)
 			}
 		}()
@@ -133,7 +147,9 @@ func watchPulseWindow(sample watchSample, colour uintptr, style string) {
 				if ok, _, _ := watchUser.NewProc("SetPropW").Call(overlay, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("AgentsCLIPulseColour"))), colour+1); ok == 0 {
 					return
 				}
-				watchConfigurePulse(overlay, style, terminal)
+				if !watchConfigurePulse(overlay, style, terminal) {
+					return // never pulse a half-configured overlay
+				}
 				if style == "Frame" {
 					width, height := uintptr(r.Right-r.Left), uintptr(r.Bottom-r.Top)
 					if width <= 16 || height <= 16 {
