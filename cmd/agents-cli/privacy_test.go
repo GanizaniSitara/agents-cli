@@ -33,7 +33,12 @@ func TestMain(m *testing.M) {
 		panic("intentional-watcher-crash-fixture")
 	}
 	if os.Getenv("AGENTS_CLI_TEST_SEND_AUDIT_TIMEOUT") == "1" {
-		_ = runWithDeadline([]string{"send", "--timeout", "150ms"}, func([]string) error {
+		// The watchdog must not be able to fire before the child's first audit
+		// write completes: production's default send limit is 30s, but this
+		// fixture compresses it, and under load a 150ms window let the watchdog
+		// os.Exit before any record landed, flaking the parent test. Keep a
+		// wide margin; the 5s sleep below still lets the watchdog end the child.
+		_ = runWithDeadline([]string{"send", "--timeout", "2s"}, func([]string) error {
 			a := startSendAudit("send")
 			a.input(7, true, false, "")
 			if err := a.dispatch("inject"); err != nil {
