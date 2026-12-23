@@ -588,6 +588,26 @@ the tests, builds with the commit stamped in, and swaps the binary into
 Config is environment-only: `AGENTS_CLI_TASKS_DIR` overrides the launch-info
 directory.
 
+## macOS
+
+The same source builds a macOS binary that drives agents running in
+Terminal.app tabs (via AppleScript) or tmux panes:
+
+```
+go build -o ~/.local/bin/agents-cli ./cmd/agents-cli
+```
+
+It supports `ls`, `tail`, `send`, `key`, `wait`, `name`, `stop`, `stops`,
+`sends` and `version`. The watch panel, shelf, feed, park, mute and adopt
+commands are Windows-only. `send` types the text, waits for the screen to
+echo it, then presses Enter separately. `stop` previews unless given
+`--confirm <pid>`, and `--close-window` closes a single-tab Terminal window
+afterwards. Terminal.app appends Return to every scripted input, so there
+`key` accepts only `enter`, and `send --no-enter` is refused; run the agent
+in tmux for other keys. The first Terminal.app call asks for Automation
+permission. Logs and labels are kept in `~/.local/state/agents-cli`
+(`AGENTS_CLI_STATE_DIR`), and `AGENTS_CLI_TMUX` selects the tmux binary.
+
 ## Not in scope
 
 Cross-machine sessions (that is `csf`, which talks to the Mac gateway), a TUI,
