@@ -488,17 +488,28 @@ func watchPanel(a *watchApp) error {
 								next.Time, next.Trigger = time.Now(), request.Press.Trigger
 								pendingShortcut, pendingFirstRow = next, true
 								watchUser.NewProc("SetTimer").Call(window, 3, 25, 0)
+								return 0
 							}
 						}
 					}
+					if watchTerminalFallbackEligible(result.Problem) {
+						a.activateWatchRowSelected(request.Press, request.ReleaseY, theme, true)
+					}
 					return 0
+				}
+				if result.TabIndex > 0 {
+					a.mu.Lock()
+					a.tracker.rememberTerminalTab(request.Press.Row.Sample, result.TabIndex, result.TabName)
+					a.mu.Unlock()
+					request.Press.Row.Sample.TerminalTabIndex = result.TabIndex
+					request.Press.Row.Sample.TerminalTabName = result.TabName
 				}
 				if a.activateWatchRowSelected(request.Press, request.ReleaseY, theme, true) == "activation-requested" && request.Press.Trigger == "first-row-shortcut" {
 					go func() {
 						s := request.Press.Row.Sample
-						problem := watchTerminalHelper(terminalContext, s, "terminal-focus")
-						if problem != "" {
-							_ = watchAppendClick(a.dir, watchClickRecord{Time: time.Now(), PID: s.PID, HWND: s.HWND, Trigger: request.Press.Trigger, Outcome: problem})
+						focusResult := watchTerminalHelper(terminalContext, s, "terminal-focus")
+						if focusResult.Problem != "" {
+							_ = watchAppendClick(a.dir, watchClickRecord{Time: time.Now(), PID: s.PID, HWND: s.HWND, Trigger: request.Press.Trigger, Outcome: focusResult.Problem})
 						}
 					}()
 				}
@@ -1214,7 +1225,8 @@ func watchPanel(a *watchApp) error {
 			case <-terminalContext.Done():
 				return
 			case request := <-terminalRequests:
-				result := watchTerminalResult{Request: request, Problem: watchTerminalHelper(terminalContext, request.Press.Row.Sample, "terminal-select")}
+				helper := watchTerminalHelper(terminalContext, request.Press.Row.Sample, "terminal-select")
+				result := watchTerminalResult{Request: request, Problem: helper.Problem, TabIndex: helper.TabIndex, TabName: helper.TabName}
 				select {
 				case terminalResults <- result:
 					watchUser.NewProc("PostMessageW").Call(window, 0x8002, 0, 0)

@@ -16,13 +16,19 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+type watchTerminalHelperResult struct {
+	Problem  string `json:"problem,omitempty"`
+	TabIndex int    `json:"tab_index,omitempty"`
+	TabName  string `json:"tab_name,omitempty"`
+}
+
 // UI Automation can block in another application's provider. Isolate it from
 // both the panel thread and the sequential status reader, on explicit selection
 // only. The helper never types keys, changes titles or launches a Terminal.
-func watchTerminalHelper(parent context.Context, s watchSample, action string) string {
+func watchTerminalHelper(parent context.Context, s watchSample, action string) watchTerminalHelperResult {
 	exe, err := os.Executable()
 	if err != nil {
-		return "terminal-helper-unavailable"
+		return watchTerminalHelperResult{Problem: "terminal-helper-unavailable"}
 	}
 	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()
@@ -31,13 +37,13 @@ func watchTerminalHelper(parent context.Context, s watchSample, action string) s
 	cmd.WaitDelay = 100 * time.Millisecond
 	out, err := cmd.Output()
 	if ctx.Err() != nil {
-		return "terminal-tab-timeout"
+		return watchTerminalHelperResult{Problem: "terminal-tab-timeout"}
 	}
-	var result struct{ Problem string }
+	var result watchTerminalHelperResult
 	if err != nil || json.Unmarshal(out, &result) != nil {
-		return "terminal-helper-failed"
+		return watchTerminalHelperResult{Problem: "terminal-helper-failed"}
 	}
-	return result.Problem
+	return result
 }
 
 type watchTerminalRequest struct {
@@ -47,12 +53,14 @@ type watchTerminalRequest struct {
 }
 
 type watchTerminalResult struct {
-	Request watchTerminalRequest
-	Problem string
+	Request  watchTerminalRequest
+	Problem  string
+	TabIndex int
+	TabName  string
 }
 
 // Titles are not global identities. Only an exact, unique match inside the
-// console's verified owner is eligible. Duplicates and renamed tabs fail closed.
+// console's verified owner is eligible for strict title verification.
 func watchTerminalTabIndex(title string, names []string) (int, string) {
 	if strings.TrimSpace(title) == "" {
 		return -1, "terminal-tab-title-empty"
@@ -71,6 +79,94 @@ func watchTerminalTabIndex(title string, names []string) (int, string) {
 		return -1, "terminal-tab-not-found"
 	}
 	return index, ""
+}
+
+// watchTerminalSelectTabIndex resolves a console's tab inside its verified
+// Windows Terminal owner. Exact console-title matches come first, followed by
+// saved/sample names, comparable titles (ignoring leading status/spinner
+// markers), the sole tab of a single-tab owner, and a previously confirmed
+// 1-based tab index.
+func watchTerminalSelectTabIndex(consoleTitle string, s watchSample, names []string) (int, string) {
+	if len(names) == 0 {
+		return -1, "terminal-tab-not-found"
+	}
+	var candidates []string
+	seen := map[string]bool{}
+	add := func(v string) {
+		if strings.TrimSpace(v) != "" && !seen[v] {
+			seen[v] = true
+			candidates = append(candidates, v)
+		}
+	}
+	add(consoleTitle)
+	add(s.Title)
+	add(s.Name)
+	add(s.FullName)
+	add(s.TerminalTabName)
+
+	ambiguous := false
+	for _, cand := range candidates {
+		idx, problem := watchTerminalTabIndex(cand, names)
+		if problem == "" {
+			return idx, ""
+		}
+		if problem == "terminal-tab-ambiguous" {
+			ambiguous = true
+		}
+	}
+	for _, cand := range candidates {
+		want := watchComparableTitle(cand)
+		if want == "" {
+			continue
+		}
+		match := -1
+		dup := false
+		for i, name := range names {
+			if strings.EqualFold(watchComparableTitle(name), want) {
+				if match >= 0 {
+					dup = true
+					break
+				}
+				match = i
+			}
+		}
+		if dup {
+			ambiguous = true
+			continue
+		}
+		if match >= 0 {
+			return match, ""
+		}
+	}
+	if len(names) == 1 {
+		return 0, ""
+	}
+	if s.TerminalTabIndex >= 1 && s.TerminalTabIndex <= len(names) {
+		return s.TerminalTabIndex - 1, ""
+	}
+	if ambiguous {
+		return -1, "terminal-tab-ambiguous"
+	}
+	return -1, "terminal-tab-not-found"
+}
+
+// watchTerminalFallbackEligible reports whether a Terminal tab-lookup failure
+// still leaves the verified Terminal window HWND safe to bring to the front.
+func watchTerminalFallbackEligible(problem string) bool {
+	switch problem {
+	case "terminal-tab-not-found",
+		"terminal-tab-ambiguous",
+		"terminal-tab-timeout",
+		"terminal-tab-title-empty",
+		"terminal-tab-count-unavailable",
+		"terminal-tab-not-selectable",
+		"terminal-accessibility-unavailable",
+		"terminal-accessibility-architecture",
+		"terminal-helper-unavailable",
+		"terminal-helper-failed":
+		return true
+	}
+	return false
 }
 
 func watchTerminalConsoleTitle() string {
@@ -120,17 +216,17 @@ func (o *watchUIAObject) stringProperty(slot int) (string, bool) {
 
 func watchDoTerminalTab(s watchSample, verifyOnly bool) string {
 	if verifyOnly {
-		return watchTerminalAction(s, "terminal-title")
+		return watchTerminalAction(s, "terminal-title").Problem
 	}
-	return watchTerminalAction(s, "terminal-select")
+	return watchTerminalAction(s, "terminal-select").Problem
 }
 
-func watchTerminalAction(s watchSample, action string) string {
+func watchTerminalAction(s watchSample, action string) watchTerminalHelperResult {
 	verifyOnly := action == "terminal-title"
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if attach(s.PID) != nil || !watchTerminalOwnerMatches(s, verifyOnly) {
-		return "terminal-console-changed"
+		return watchTerminalHelperResult{Problem: "terminal-console-changed"}
 	}
 	title := watchTerminalConsoleTitle()
 	if verifyOnly {
@@ -139,7 +235,7 @@ func watchTerminalAction(s watchSample, action string) string {
 	ole := windows.NewLazySystemDLL("ole32.dll")
 	hr, _, _ := ole.NewProc("CoInitializeEx").Call(0, 0) // MTA, separate helper
 	if int32(hr) < 0 {
-		return "terminal-accessibility-unavailable"
+		return watchTerminalHelperResult{Problem: "terminal-accessibility-unavailable"}
 	}
 	defer ole.NewProc("CoUninitialize").Call()
 	clsid, _ := windows.GUIDFromString("{FF48DBA4-60EF-4201-AA87-54103EEF594E}")
@@ -147,18 +243,18 @@ func watchTerminalAction(s watchSample, action string) string {
 	var automation *watchUIAObject
 	hr, _, _ = ole.NewProc("CoCreateInstance").Call(uintptr(unsafe.Pointer(&clsid)), 0, 1, uintptr(unsafe.Pointer(&iid)), uintptr(unsafe.Pointer(&automation)))
 	if int32(hr) < 0 || automation == nil {
-		return "terminal-accessibility-unavailable"
+		return watchTerminalHelperResult{Problem: "terminal-accessibility-unavailable"}
 	}
 	defer automation.release()
 	var window, condition, tabs *watchUIAObject
 	if !automation.call(6, s.HWND, uintptr(unsafe.Pointer(&window))) || window == nil {
-		return "terminal-accessibility-unavailable"
+		return watchTerminalHelperResult{Problem: "terminal-accessibility-unavailable"}
 	}
 	defer window.release()
 	// VARIANT(VT_I4, UIA_TabItemControlTypeId). Windows x64/ARM64 pass this
 	// 24-byte value by address. Fail closed on x86 rather than use its ABI.
 	if unsafe.Sizeof(uintptr(0)) != 8 {
-		return "terminal-accessibility-architecture"
+		return watchTerminalHelperResult{Problem: "terminal-accessibility-architecture"}
 	}
 	variant := struct {
 		vt      uint16
@@ -166,16 +262,16 @@ func watchTerminalAction(s watchSample, action string) string {
 		value   [2]uintptr
 	}{vt: 3, value: [2]uintptr{50019, 0}}
 	if !automation.call(23, 30003, uintptr(unsafe.Pointer(&variant)), uintptr(unsafe.Pointer(&condition))) || condition == nil {
-		return "terminal-accessibility-unavailable"
+		return watchTerminalHelperResult{Problem: "terminal-accessibility-unavailable"}
 	}
 	defer condition.release()
 	if !window.call(6, 4, uintptr(unsafe.Pointer(condition)), uintptr(unsafe.Pointer(&tabs))) || tabs == nil { // descendants
-		return "terminal-accessibility-unavailable"
+		return watchTerminalHelperResult{Problem: "terminal-accessibility-unavailable"}
 	}
 	defer tabs.release()
 	var count int32
 	if !tabs.call(3, uintptr(unsafe.Pointer(&count))) || count < 1 || count > 128 {
-		return "terminal-tab-count-unavailable"
+		return watchTerminalHelperResult{Problem: "terminal-tab-count-unavailable"}
 	}
 	names := make([]string, count)
 	elements := make([]*watchUIAObject, 0, count)
@@ -187,79 +283,96 @@ func watchTerminalAction(s watchSample, action string) string {
 	for i := range names {
 		var element *watchUIAObject
 		if !tabs.call(4, uintptr(i), uintptr(unsafe.Pointer(&element))) || element == nil {
-			return "terminal-tab-changed"
+			return watchTerminalHelperResult{Problem: "terminal-tab-changed"}
 		}
 		elements = append(elements, element)
 		var ok bool
 		if names[i], ok = element.stringProperty(23); !ok {
-			return "terminal-tab-changed"
+			return watchTerminalHelperResult{Problem: "terminal-tab-changed"}
 		}
 	}
-	index, problem := watchTerminalTabIndex(title, names)
-	if problem != "" {
-		return problem
-	}
+	var index int
+	var problem string
 	if verifyOnly {
-		return ""
+		index, problem = watchTerminalTabIndex(title, names)
+	} else {
+		index, problem = watchTerminalSelectTabIndex(title, s, names)
+	}
+	if problem != "" {
+		return watchTerminalHelperResult{Problem: problem}
+	}
+	matchedName := names[index]
+	if verifyOnly {
+		return watchTerminalHelperResult{TabIndex: index + 1, TabName: matchedName}
 	}
 	element := elements[index]
 	patternIID, _ := windows.GUIDFromString("{A8EFA66A-0FDA-421A-9194-38021F3578EA}")
 	var pattern *watchUIAObject
 	if !element.call(14, 10010, uintptr(unsafe.Pointer(&patternIID)), uintptr(unsafe.Pointer(&pattern))) || pattern == nil {
-		return "terminal-tab-not-selectable"
+		return watchTerminalHelperResult{Problem: "terminal-tab-not-selectable"}
 	}
 	defer pattern.release()
 	name, ok := element.stringProperty(23)
-	if !ok || name != title || watchTerminalConsoleTitle() != title || !watchTerminalOwnerValid(s) {
-		return "terminal-tab-changed"
+	if !ok || name != matchedName || !watchTerminalOwnerValid(s) {
+		return watchTerminalHelperResult{Problem: "terminal-tab-changed"}
 	}
 	if action != "terminal-focus" && !pattern.call(3) { // IUIAutomationSelectionItemPattern.Select
-		return "terminal-tab-selection-failed"
+		return watchTerminalHelperResult{Problem: "terminal-tab-selection-failed"}
 	}
 	var selected int32
 	if !pattern.call(6, uintptr(unsafe.Pointer(&selected))) || selected == 0 || !watchTerminalOwnerValid(s) {
-		return "terminal-tab-selection-unconfirmed"
+		return watchTerminalHelperResult{Problem: "terminal-tab-selection-unconfirmed"}
 	}
 	if action == "terminal-focus" {
 		// Windows Terminal exposes each pane as Text with class TermControl
-		// and the live console title as HelpText, including in split tabs.
+		// and the pane's title as HelpText, including in split tabs.
 		variant.value[0] = 50020 // UIA_TextControlTypeId
 		var textCondition, items *watchUIAObject
 		if !automation.call(23, 30003, uintptr(unsafe.Pointer(&variant)), uintptr(unsafe.Pointer(&textCondition))) || textCondition == nil {
-			return "terminal-input-unavailable"
+			return watchTerminalHelperResult{Problem: "terminal-input-unavailable"}
 		}
 		defer textCondition.release()
 		if !window.call(6, 4, uintptr(unsafe.Pointer(textCondition)), uintptr(unsafe.Pointer(&items))) || items == nil {
-			return "terminal-input-unavailable"
+			return watchTerminalHelperResult{Problem: "terminal-input-unavailable"}
 		}
 		defer items.release()
 		if !items.call(3, uintptr(unsafe.Pointer(&count))) || count > 256 {
-			return "terminal-input-unavailable"
+			return watchTerminalHelperResult{Problem: "terminal-input-unavailable"}
 		}
+		var panes []*watchUIAObject
 		var input *watchUIAObject
+		ambiguousPane := false
 		for i := int32(0); i < count; i++ {
 			var item *watchUIAObject
 			if !items.call(4, uintptr(i), uintptr(unsafe.Pointer(&item))) || item == nil {
-				return "terminal-input-changed"
+				return watchTerminalHelperResult{Problem: "terminal-input-changed"}
 			}
 			defer item.release()
 			if class, _ := item.stringProperty(30); class == "TermControl" {
-				if help, _ := item.stringProperty(31); help == title {
+				panes = append(panes, item)
+				help, _ := item.stringProperty(31)
+				if help == title || help == matchedName || (watchComparableTitle(help) != "" && (strings.EqualFold(watchComparableTitle(help), watchComparableTitle(title)) || strings.EqualFold(watchComparableTitle(help), watchComparableTitle(matchedName)))) {
 					if input != nil {
-						return "terminal-input-ambiguous"
+						ambiguousPane = true
 					}
 					input = item
 				}
 			}
 		}
+		if ambiguousPane {
+			return watchTerminalHelperResult{Problem: "terminal-input-ambiguous"}
+		}
+		if input == nil && len(panes) == 1 {
+			input = panes[0]
+		}
 		foreground, _, _ := watchUser.NewProc("GetForegroundWindow").Call()
-		if input == nil || foreground != s.HWND || watchTerminalConsoleTitle() != title || !pattern.call(6, uintptr(unsafe.Pointer(&selected))) || selected == 0 {
-			return "terminal-input-changed"
+		if input == nil || foreground != s.HWND || !watchTerminalOwnerValid(s) || !pattern.call(6, uintptr(unsafe.Pointer(&selected))) || selected == 0 {
+			return watchTerminalHelperResult{Problem: "terminal-input-changed"}
 		}
 		var focused int32
 		if !input.call(3) || !input.call(26, uintptr(unsafe.Pointer(&focused))) || focused == 0 {
-			return "terminal-input-focus-unconfirmed"
+			return watchTerminalHelperResult{Problem: "terminal-input-focus-unconfirmed"}
 		}
 	}
-	return ""
+	return watchTerminalHelperResult{TabIndex: index + 1, TabName: matchedName}
 }

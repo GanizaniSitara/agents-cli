@@ -241,9 +241,9 @@ func helperMain(args []string) error {
 			return errors.New("invalid terminal selection identity")
 		}
 		if args[0] == "terminal-title" {
-			result = map[string]string{"Problem": watchDoTerminalTab(sample, true)}
+			result = watchTerminalHelperResult{Problem: watchDoTerminalTab(sample, true)}
 		} else {
-			result = map[string]string{"Problem": watchTerminalAction(sample, args[0])}
+			result = watchTerminalAction(sample, args[0])
 		}
 	case "peek":
 		above := 0
