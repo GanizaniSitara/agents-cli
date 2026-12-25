@@ -216,3 +216,89 @@ func TestWatchHarnessRenameCapability(t *testing.T) {
 		t.Fatal("multiline Codex draft overwritten")
 	}
 }
+
+func TestClaudeRenameConfirmationCurrentOutputAndBorder(t *testing.T) {
+	// Live Claude Code output places a non-breaking space (\u00a0) after ⎿
+	// and displays the active session name inside the top composer border.
+	nbspTranscript := []string{
+		"> /rename INBOX",
+		"  ⎿ \u00a0Session renamed to: INBOX",
+		"",
+		"──────────────────────────",
+		">\u00a0",
+		"──────────────────────────",
+	}
+	if !watchHarnessRenameConfirmed("claude", "INBOX", nbspTranscript) {
+		t.Fatal("non-breaking space after ⎿ prevented Claude rename confirmation")
+	}
+
+	alreadyNamed := []string{
+		"❯ /rename INBOX",
+		"  ⎿ \u00a0Session is named: INBOX",
+		"──────────────────────────",
+		"❯\u00a0",
+		"──────────────────────────",
+	}
+	if !watchHarnessRenameConfirmed("claude", "INBOX", alreadyNamed) {
+		t.Fatal("Session is named wording was not confirmed")
+	}
+
+	borderOnly := []string{
+		"Some earlier output that scrolled past /rename",
+		"──────────────────────────────────────────────── INBOX ─",
+		">\u00a0Try \"refactor <filepath>\"",
+		"────────────────────────────────────────────────────────",
+		"  auto mode on",
+	}
+	if !watchHarnessRenameConfirmed("claude", "INBOX", borderOnly) {
+		t.Fatal("bordered composer session name did not confirm Claude rename")
+	}
+	if watchHarnessRenameConfirmed("claude", "OTHER", borderOnly) {
+		t.Fatal("wrong name confirmed from Claude composer border")
+	}
+	emptyBorder := []string{
+		"────────────────────────────────────────────────────────",
+		">\u00a0",
+		"────────────────────────────────────────────────────────",
+	}
+	if watchHarnessRenameConfirmed("claude", "INBOX", emptyBorder) {
+		t.Fatal("unnamed composer border falsely confirmed Claude rename")
+	}
+	if watchHarnessRenameConfirmed("claude", "INBOX", []string{"> /rename INBOX", "  ⎿ \u00a0Another live session goes by \"INBOX\", so this session is now \"INBOX 2\".", "──── INBOX 2 ─", ">\u00a0", "────────"}) {
+		t.Fatal("deduplicated fallback name must not confirm requested name")
+	}
+
+	// Claude may prefix its own window title with a status glyph after rename.
+	if !watchRenameTitleExpected("claude", "cmd.exe - claude", "✳ INBOX", "INBOX") {
+		t.Fatal("Claude status-prefixed title was rejected as independent title change")
+	}
+	if watchRenameTitleExpected("claude", "cmd.exe - claude", "✳ OTHER", "INBOX") {
+		t.Fatal("unrelated Claude title was accepted")
+	}
+
+	// End-to-end watchRenameHarness with bordered composer confirmation returns
+	// the live console title so watchRenameWindow can still apply the window title.
+	reads := 0
+	title, err := watchRenameHarness(
+		"claude",
+		"INBOX",
+		func() error { return nil },
+		func() (*peekResult, error) {
+			reads++
+			if reads == 1 {
+				return &peekResult{Title: "cmd.exe - claude", Lines: emptyBorder}, nil
+			}
+			return &peekResult{Title: "cmd.exe - claude", Lines: borderOnly}, nil
+		},
+		func(cmd string) (bool, error) {
+			if cmd != "/rename INBOX" {
+				t.Fatalf("unexpected rename command %q", cmd)
+			}
+			return true, nil
+		},
+		func() error { return nil },
+	)
+	if err != nil || title != "cmd.exe - claude" {
+		t.Fatalf("bordered Claude rename failed: title=%q err=%v", title, err)
+	}
+}
