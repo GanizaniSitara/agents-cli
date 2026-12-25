@@ -249,6 +249,7 @@ func TestWatchActionNoticeCoversActivationFailures(t *testing.T) {
 		"terminal-tab-timeout",
 		"terminal-console-changed",
 		"summary-not-selectable",
+		"release-without-press",
 	} {
 		if got := watchActionNotice(outcome); got == "" {
 			t.Fatalf("outcome %q produced no visible reason", outcome)
@@ -326,6 +327,46 @@ func TestWatchStoppedIdleAndPostRestartRowsRemainClickable(t *testing.T) {
 
 	w.entries[21000].unavailable("console read unavailable; retrying", now.Add(-1*time.Minute))
 	checkClickable("after-WR108-unavailable")
+
+	// Also exercise activateWatchRow end-to-end on a real hidden window so we
+	// confirm stopped/idle and post-WR108 rows actually invoke activation.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	hwnd, _, err := watchUser.NewProc("CreateWindowExW").Call(0x08000080, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("STATIC"))), uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Disposable Vibe row"))), 0x80000000, 0, 0, 20, 20, 0, 0, 0, 0)
+	if hwnd == 0 {
+		t.Fatal(err)
+	}
+	defer watchUser.NewProc("DestroyWindow").Call(hwnd)
+	pid := uint32(os.Getpid())
+	started := startTime(pid).Format(time.RFC3339Nano)
+	liveSample := watchSample{
+		Session:       Session{PID: pid, AgentPID: pid, Tool: "vibe", Title: "Disposable Vibe row", State: "idle", Started: started},
+		HWND:          hwnd,
+		DesktopID:     "desk-1",
+		RootStarted:   started,
+		WindowPID:     pid,
+		WindowStarted: started,
+	}
+	app := &watchApp{dir: t.TempDir(), tracker: newWatchTracker(time.Second)}
+	app.rememberSettings(watchSettings{DisableForeground: true, DisableSelectionBlink: true})
+	app.acceptDesktopState(watchBatch{CurrentDesktop: "desk-1", Desktops: []watchDesktop{{ID: "desk-1", Name: "Desktop 1"}}})
+	app.tracker.observe(liveSample, now.Add(-17*time.Hour-3*time.Second))
+	app.tracker.observe(liveSample, now.Add(-17*time.Hour))
+	app.tracker.unavailable("reader reconnecting; status unavailable", now.Add(-10*time.Minute))
+	app.tracker.entries[pid].unavailable("console read unavailable; retrying", now.Add(-1*time.Minute))
+	rows, _ := watchPanelLayout(app.tracker.panelRows(), "desk-1", []watchDesktop{{ID: "desk-1", Name: "Desktop 1"}}, nil)
+	if len(rows) != 1 {
+		t.Fatalf("post-WR108 row missing: %+v", rows)
+	}
+	p := newWatchPanelFrame(rows, nil, 0, 6, false).hit(40, 50)
+	p.Time = time.Now()
+	if outcome := app.activateWatchRow(p, p.Y, defaultWatchTheme()); outcome != "foreground-disabled" {
+		t.Fatalf("post-WR108 row activation rejected unexpectedly: %s", outcome)
+	}
+	raw, err := os.ReadFile(filepath.Join(app.dir, "clicks.jsonl"))
+	if err != nil || !bytes.Contains(raw, []byte(`"outcome":"foreground-disabled"`)) {
+		t.Fatalf("post-WR108 click was not logged: err=%v raw=%q", err, string(raw))
+	}
 }
 
 func TestWatchPanelHeightWithNoticePreservesRowAndSummaryHits(t *testing.T) {

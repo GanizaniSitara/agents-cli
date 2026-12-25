@@ -568,6 +568,18 @@ func watchWorker(afterPID uint32, cooldowns watchCooldowns, dir string, desktopR
 					return err
 				}
 				desktopID, desktop = windowWatchDesktop(manager, hwnd, desktops)
+				if desktopID == "" && manager != nil {
+					// Explorer restarts invalidate the cached IVirtualDesktopManager
+					// COM proxy; recreate it once before marking the desktop unknown.
+					if release != nil {
+						release()
+					}
+					manager, release = openWatchDesktopManager()
+					desktopID, desktop = windowWatchDesktop(manager, hwnd, desktops)
+				}
+				if desktopID == "" && previous.sample.RootStarted == rootStarted.Format(time.RFC3339Nano) && previous.sample.HWND == hwnd && previous.sample.DesktopID != "" {
+					desktopID, desktop = previous.sample.DesktopID, previous.sample.Desktop
+				}
 				previous.desktopRead = time.Now()
 			}
 			if err := step("read.classify"); err != nil {

@@ -165,6 +165,16 @@ func watchForegroundSession(rows []watchEntry, foreground uintptr, title string,
 	if len(matches) == 1 {
 		return matches[0], true
 	}
+	if len(matches) == 0 && terminal && title != "" {
+		for _, row := range candidates {
+			if row.Sample.TerminalTabName == title || row.Sample.Name == title {
+				matches = append(matches, row)
+			}
+		}
+		if len(matches) == 1 {
+			return matches[0], true
+		}
+	}
 	return watchEntry{}, false
 }
 
@@ -368,6 +378,18 @@ func (a *watchApp) activateWatchRowSelected(p watchPanelPress, releaseY int, the
 	if problem == "" && p.Trigger == "first-row-shortcut" && !current.nextSessionEligible(includeErrors) {
 		problem = "session-no-longer-eligible"
 	}
+	if problem == "" && current != nil {
+		// Copy non-painted Terminal metadata updated since the last repaint.
+		if current.Sample.TerminalTabIndex > 0 {
+			row.Sample.TerminalTabIndex = current.Sample.TerminalTabIndex
+			row.Sample.TerminalTabCount = current.Sample.TerminalTabCount
+			row.Sample.TerminalTabName = current.Sample.TerminalTabName
+		}
+		if row.Sample.ConsoleHWND == 0 {
+			row.Sample.ConsoleHWND = current.Sample.ConsoleHWND
+		}
+		p.Row.Sample = row.Sample
+	}
 	a.mu.Unlock()
 	if problem != "" {
 		a.logClick(p, releaseY, state, problem, false, false)
@@ -397,6 +419,23 @@ func (a *watchApp) activateWatchRowSelected(p watchPanelPress, releaseY int, the
 		if a.selectTerminal == nil {
 			a.logClick(p, releaseY, state, "terminal-selector-unavailable", false, false)
 			return "terminal-selector-unavailable"
+		}
+		if pullNeeded {
+			move := a.moveWindowToDesktop
+			if move == nil {
+				move = watchMoveWindowBounded
+			}
+			if err := move(row.Sample.HWND, a.currentDesktop()); err != nil {
+				a.logClick(p, releaseY, state, "desktop-move-failed", false, false)
+				return "desktop-move-failed"
+			}
+			var cloakedAfter uint32
+			hr2, _, _ := watchDWM.NewProc("DwmGetWindowAttribute").Call(row.Sample.HWND, 14, uintptr(unsafe.Pointer(&cloakedAfter)), 4)
+			if int32(hr2) < 0 || cloakedAfter != 0 {
+				a.logClick(p, releaseY, state, "window-cloaked-after-move", false, false)
+				return "window-cloaked-after-move"
+			}
+			p.Row.Sample.DesktopID = a.currentDesktop()
 		}
 		a.selectTerminal(watchTerminalRequest{Press: p, ReleaseY: releaseY, Generation: a.selectionID})
 		return "terminal-selected"
@@ -443,6 +482,10 @@ func (a *watchApp) activateWatchRowSelected(p watchPanelPress, releaseY int, the
 		if settings.MovePointerOnShortcut && (p.Trigger == "first-row-shortcut" || p.Trigger == "numbered-shortcut") {
 			watchMovePointer(row.Sample)
 		}
+	} else {
+		// Even if Windows refused foreground focus, raise the window to the top
+		// of the normal Z-order asynchronously without stealing topmost band.
+		watchUser.NewProc("SetWindowPos").Call(row.Sample.HWND, 0, 0, 0, 0, 0, 0x1|0x2|0x10|0x4000)
 	}
 	if !settings.DisableSelectionBlink {
 		a.ui.step("selection.blink")

@@ -528,9 +528,10 @@ func watchPanel(a *watchApp) error {
 				}
 				if result.TabIndex > 0 {
 					a.mu.Lock()
-					a.tracker.rememberTerminalTab(request.Press.Row.Sample, result.TabIndex, result.TabName)
+					a.tracker.rememberTerminalTab(request.Press.Row.Sample, result.TabIndex, result.TabCount, result.TabName)
 					a.mu.Unlock()
 					request.Press.Row.Sample.TerminalTabIndex = result.TabIndex
+					request.Press.Row.Sample.TerminalTabCount = result.TabCount
 					request.Press.Row.Sample.TerminalTabName = result.TabName
 				}
 				outcome := a.activateWatchRowSelected(request.Press, request.ReleaseY, theme, true)
@@ -926,6 +927,7 @@ func watchPanel(a *watchApp) error {
 					candidate.Screen = watchPoint{int32(candidate.X), int32(candidate.Y)}
 					watchUser.NewProc("ClientToScreen").Call(window, uintptr(unsafe.Pointer(&candidate.Screen)))
 					a.logClick(candidate, candidate.Y, watchReadTarget(candidate.Row.Sample), "release-without-press", false, false)
+					setNotice(watchActionNotice("release-without-press"))
 				} else if ry >= 34 {
 					_ = watchAppendClick(a.dir, watchClickRecord{Time: time.Now(), Y: ry, ReleaseY: ry, RowIndex: -1, Outcome: "panel-miss", PaintGeneration: painted.Generation, PaintedPanelTop: painted.PanelTop})
 				}
@@ -1290,7 +1292,7 @@ func watchPanel(a *watchApp) error {
 				return
 			case request := <-terminalRequests:
 				helper := watchTerminalHelper(terminalContext, request.Press.Row.Sample, "terminal-select")
-				result := watchTerminalResult{Request: request, Problem: helper.Problem, TabIndex: helper.TabIndex, TabName: helper.TabName}
+				result := watchTerminalResult{Request: request, Problem: helper.Problem, TabIndex: helper.TabIndex, TabCount: helper.TabCount, TabName: helper.TabName}
 				select {
 				case terminalResults <- result:
 					watchUser.NewProc("PostMessageW").Call(window, 0x8002, 0, 0)

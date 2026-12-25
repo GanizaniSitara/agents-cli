@@ -151,8 +151,38 @@ func TestWatchTerminalSelectTabFallbacks(t *testing.T) {
 		{
 			name:         "saved tab index disambiguates duplicate tab titles",
 			consoleTitle: "codex",
-			sample:       watchSample{Session: Session{Tool: "codex", Title: "codex"}, TerminalTabIndex: 2},
+			sample:       watchSample{Session: Session{Tool: "codex", Title: "codex"}, TerminalTabIndex: 2, TerminalTabCount: 2},
 			tabs:         []string{"codex", "codex"},
+			wantIndex:    1,
+		},
+		{
+			name:         "stale tab index does not select unrelated tab when duplicates exist",
+			consoleTitle: "codex",
+			sample:       watchSample{Session: Session{Tool: "codex", Title: "codex"}, TerminalTabIndex: 2, TerminalTabCount: 3},
+			tabs:         []string{"codex", "PowerShell", "codex"},
+			wantIndex:    -1,
+			wantProblem:  "terminal-tab-ambiguous",
+		},
+		{
+			name:         "tab index disambiguates matching duplicate when tab count matches",
+			consoleTitle: "codex",
+			sample:       watchSample{Session: Session{Tool: "codex", Title: "codex"}, TerminalTabIndex: 3, TerminalTabCount: 3},
+			tabs:         []string{"codex", "PowerShell", "codex"},
+			wantIndex:    2,
+		},
+		{
+			name:         "tab close shift invalidates saved tab index",
+			consoleTitle: "Updated topic",
+			sample:       watchSample{Session: Session{Tool: "codex", Title: "Updated topic"}, TerminalTabIndex: 2, TerminalTabCount: 3, TerminalTabName: "CustomCodex"},
+			tabs:         []string{"RenamedCodex", "OtherVibe"},
+			wantIndex:    -1,
+			wantProblem:  "terminal-tab-not-found",
+		},
+		{
+			name:         "launcher task slug matches tab title",
+			consoleTitle: "Updated topic",
+			sample:       watchSample{Session: Session{Tool: "codex", Title: "Updated topic", Task: "WORK-123 Full title"}},
+			tabs:         []string{"Shell", "WORK-123 Full title"},
 			wantIndex:    1,
 		},
 		{
@@ -224,19 +254,32 @@ func TestWatchTerminalFallbackEligibilityAndMemory(t *testing.T) {
 		DesktopID:   "d1",
 	}
 	w.observe(s, now)
-	w.rememberTerminalTab(s, 2, "CODEX2")
+	w.rememberTerminalTab(s, 2, 3, "CODEX2")
 	// Subsequent worker samples do not run UIA and omit tab metadata.
 	s.Title = "Find and reorder items"
 	w.observe(s, now.Add(time.Second))
 	got := w.entries[42].Sample
-	if got.TerminalTabIndex != 2 || got.TerminalTabName != "CODEX2" {
+	if got.TerminalTabIndex != 2 || got.TerminalTabCount != 3 || got.TerminalTabName != "CODEX2" {
 		t.Fatalf("lost remembered terminal tab across observe: %+v", got)
 	}
 	// Replacing the HWND clears the remembered tab metadata.
 	s.HWND = 200
 	w.observe(s, now.Add(2*time.Second))
 	got = w.entries[42].Sample
-	if got.TerminalTabIndex != 0 || got.TerminalTabName != "" {
+	if got.TerminalTabIndex != 0 || got.TerminalTabCount != 0 || got.TerminalTabName != "" {
 		t.Fatalf("retained stale terminal tab after HWND change: %+v", got)
+	}
+
+	// Foreground identification should recognize uniquely named/remembered Terminal tabs
+	// so Ctrl+Win+Z can rotate away from a renamed tab without guessing unknown captions.
+	rows := []watchEntry{
+		{Sample: watchSample{Session: Session{PID: 1, Title: "Find and reorder items", Name: "CODEX2"}, HWND: 10, TerminalTabName: "CODEX2"}},
+		{Sample: watchSample{Session: Session{PID: 2, Title: "Next unclaimed task"}, HWND: 10}},
+	}
+	if r, ok := watchForegroundSession(rows, 10, "CODEX2", true); !ok || r.Sample.PID != 1 {
+		t.Fatalf("renamed Terminal foreground tab not identified: ok=%v row=%+v", ok, r)
+	}
+	if _, ok := watchForegroundSession(rows, 10, "Unknown Tab", true); ok {
+		t.Fatal("unknown Terminal caption falsely matched")
 	}
 }

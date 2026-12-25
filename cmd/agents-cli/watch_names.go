@@ -32,7 +32,7 @@ func watchApplyNameRecord(s *watchSample, names map[string]watchNameRecord, enab
 		if r.Suggestion != "" && enabled && watchGenericTitle(s.Session) {
 			s.SuggestedName = r.Suggestion
 		}
-		if r.Name != "" && (s.Title == r.Name || (s.Name == "" && watchGenericTitle(s.Session))) {
+		if r.Name != "" && (s.Name == "" || s.Title == r.Name || strings.EqualFold(watchComparableTitle(s.Title), r.Name)) {
 			s.Name = r.Name
 		}
 	} else if !watchGenericTitle(s.Session) {
@@ -302,6 +302,13 @@ func watchFinishRename(ctx context.Context, exe string, r watchNameReview) {
 	}
 }
 
+func watchRenameTitleMatches(tool, live, expected, target string) bool {
+	if live == expected {
+		return true
+	}
+	return tool == "claude" && (live == target || strings.EqualFold(watchComparableTitle(live), target))
+}
+
 func watchDoRename(s watchSample, name string) error {
 	if !watchValidName(name) {
 		return errors.New("Use a short name (1–80 characters), without paths or control characters.")
@@ -317,7 +324,7 @@ func watchDoRename(s watchSample, name string) error {
 	}
 	defer pFreeConsole.Call()
 	h, _, _ := k32.NewProc("GetConsoleWindow").Call()
-	if (h != s.HWND && watchConsolePresentation(h) != s.HWND) || watchTerminalConsoleTitle() != s.Title {
+	if (h != s.HWND && watchConsolePresentation(h) != s.HWND) || !watchRenameTitleMatches(s.Tool, watchTerminalConsoleTitle(), s.Title, name) {
 		return errors.New("Session or title changed. Close this review and try again.")
 	}
 	ptr, err := windows.UTF16PtrFromString(name)
@@ -329,20 +336,21 @@ func watchDoRename(s watchSample, name string) error {
 		probe := s
 		probe.Title = name
 		problem := watchDoTerminalTab(probe, true)
-		if s.Title == name && problem == "" {
+		if (s.Title == name || (s.Tool == "claude" && strings.EqualFold(watchComparableTitle(s.Title), name))) && problem == "" {
 			return nil // The harness has already set and published this unique tab title.
 		}
 		if problem != "terminal-tab-not-found" {
 			return errors.New("Suggested title already exists in this Terminal, or tabs could not be checked. Choose another name.")
 		}
-		if watchTerminalConsoleTitle() != s.Title {
+		if !watchRenameTitleMatches(s.Tool, watchTerminalConsoleTitle(), s.Title, name) {
 			return errors.New("Session title changed during review.")
 		}
 	}
 	if ok, _, e := k32.NewProc("SetConsoleTitleW").Call(uintptr(unsafe.Pointer(ptr))); ok == 0 {
 		return e
 	}
-	if watchTerminalConsoleTitle() != name {
+	liveAfter := watchTerminalConsoleTitle()
+	if liveAfter != name && !(s.Tool == "claude" && strings.EqualFold(watchComparableTitle(liveAfter), name)) {
 		return errors.New("Console title change was not confirmed.")
 	}
 	if terminal {
@@ -353,6 +361,15 @@ func watchDoRename(s watchSample, name string) error {
 		for i := 0; i < 5; i++ {
 			if watchDoTerminalTab(s, true) == "" {
 				return nil
+			}
+			if s.Tool == "claude" {
+				if live := watchTerminalConsoleTitle(); live != name && strings.EqualFold(watchComparableTitle(live), name) {
+					probe := s
+					probe.Title = live
+					if watchDoTerminalTab(probe, true) == "" {
+						return nil
+					}
+				}
 			}
 			time.Sleep(100 * time.Millisecond)
 		}

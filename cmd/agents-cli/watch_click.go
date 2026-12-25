@@ -25,6 +25,7 @@ func watchPanelRenderKey(rows []watchEntry, summaries []watchPanelSummary, offse
 		paintRows[i].Sample.MasterPrompt = ""
 		paintRows[i].Sample.MasterLines = nil
 		paintRows[i].Sample.TerminalTabIndex = 0
+		paintRows[i].Sample.TerminalTabCount = 0
 		paintRows[i].Sample.TerminalTabName = ""
 	}
 	b, _ := json.Marshal(struct {
@@ -97,6 +98,8 @@ func watchActionNotice(outcome string) string {
 		return "Terminal selector unavailable"
 	case "summary-not-selectable":
 		return "Desktop unknown; switch manually"
+	case "release-without-press":
+		return "Click not registered; click again"
 	default:
 		return "Could not activate: " + outcome
 	}
