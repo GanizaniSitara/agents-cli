@@ -38,11 +38,68 @@ func watchPanelRenderKey(rows []watchEntry, summaries []watchPanelSummary, offse
 	return string(b)
 }
 
+const watchNoticeHeight = 24
+
 func panelRowHeight(compact bool) int {
 	if compact {
 		return 36
 	}
 	return watchRowHeight
+}
+
+func watchPanelHeight(visibleRows, summaryCount, rowHeight int, hasNotice bool) int32 {
+	h := int32(34 + visibleRows*rowHeight + summaryCount*28)
+	if hasNotice {
+		h += watchNoticeHeight
+	}
+	return h
+}
+
+func watchActionNotice(outcome string) string {
+	switch outcome {
+	case "", "activation-requested", "terminal-selected":
+		return ""
+	case "window-closed":
+		return "Window closed before activation"
+	case "root-process-changed":
+		return "Session process changed; wait for refresh"
+	case "window-owner-changed":
+		return "Window owner changed; wait for refresh"
+	case "session-identity-changed":
+		return "Session changed; click again"
+	case "session-no-longer-eligible":
+		return "Session no longer waiting"
+	case "window-cloaked":
+		return "Window hidden on another desktop"
+	case "window-cloaked-after-move":
+		return "Window stayed hidden after desktop move"
+	case "desktop-move-failed":
+		return "Could not move window to this desktop"
+	case "foreground-disabled":
+		return "Focus disabled in Settings"
+	case "focus-refused":
+		return "Windows refused focus; click again"
+	case "terminal-tab-not-found":
+		return "Opened Terminal (tab not uniquely matched)"
+	case "terminal-tab-ambiguous":
+		return "Opened Terminal (duplicate tab titles)"
+	case "terminal-tab-timeout":
+		return "Opened Terminal (tab lookup timed out)"
+	case "terminal-tab-title-empty", "terminal-tab-count-unavailable", "terminal-tab-not-selectable",
+		"terminal-accessibility-unavailable", "terminal-accessibility-architecture",
+		"terminal-helper-unavailable", "terminal-helper-failed":
+		return "Opened Terminal (tab selection unavailable)"
+	case "terminal-console-changed", "terminal-tab-changed":
+		return "Terminal window changed; click again"
+	case "terminal-tab-selection-failed", "terminal-tab-selection-unconfirmed":
+		return "Terminal refused tab switch; click again"
+	case "terminal-selector-unavailable":
+		return "Terminal selector unavailable"
+	case "summary-not-selectable":
+		return "Desktop unknown; switch manually"
+	default:
+		return "Could not activate: " + outcome
+	}
 }
 
 type watchPanelFrame struct {

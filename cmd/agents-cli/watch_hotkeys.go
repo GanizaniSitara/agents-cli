@@ -458,5 +458,8 @@ func (a *watchApp) activateWatchRowSelected(p watchPanelPress, releaseY int, the
 			Outcome: "activation-geometry", BoundsBefore: &before, BoundsAfter: &after, WasMinimized: wasMinimized != 0,
 			ForegroundAfter: foreground, ForegroundPID: watchWindowPID(foreground), ForegroundTitle: watchWindowTitle(foreground)})
 	}()
+	if set == 0 {
+		return "focus-refused"
+	}
 	return "activation-requested"
 }

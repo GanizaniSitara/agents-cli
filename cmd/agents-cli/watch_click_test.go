@@ -223,3 +223,131 @@ func TestWatchTargetRejectsPIDAndWindowReuse(t *testing.T) {
 		t.Fatal("a mutable caption alone must not invalidate an otherwise matching window")
 	}
 }
+
+func TestWatchActionNoticeCoversActivationFailures(t *testing.T) {
+	if got := watchActionNotice(""); got != "" {
+		t.Fatalf("empty outcome gave %q", got)
+	}
+	if got := watchActionNotice("activation-requested"); got != "" {
+		t.Fatalf("success outcome gave %q", got)
+	}
+	if got := watchActionNotice("terminal-selected"); got != "" {
+		t.Fatalf("in-flight terminal outcome gave %q", got)
+	}
+	for _, outcome := range []string{
+		"window-closed",
+		"root-process-changed",
+		"window-owner-changed",
+		"session-identity-changed",
+		"window-cloaked",
+		"window-cloaked-after-move",
+		"desktop-move-failed",
+		"foreground-disabled",
+		"focus-refused",
+		"terminal-tab-not-found",
+		"terminal-tab-ambiguous",
+		"terminal-tab-timeout",
+		"terminal-console-changed",
+		"summary-not-selectable",
+	} {
+		if got := watchActionNotice(outcome); got == "" {
+			t.Fatalf("outcome %q produced no visible reason", outcome)
+		}
+	}
+}
+
+func TestWatchStoppedIdleAndPostRestartRowsRemainClickable(t *testing.T) {
+	now := time.Now()
+	root := now.Add(-18 * time.Hour)
+	w := newWatchTracker(2 * time.Second)
+	s := watchSample{
+		Session: Session{
+			PID:      21000,
+			AgentPID: 21001,
+			Tool:     "vibe",
+			Title:    "Next unclaimed task",
+			State:    "idle",
+			Started:  root.Format(time.RFC3339Nano),
+		},
+		HWND:          9901,
+		DesktopID:     "desk-1",
+		Desktop:       "Desktop 1",
+		Phase:         "idle",
+		RootStarted:   root.Format(time.RFC3339Nano),
+		WindowPID:     21000,
+		WindowStarted: root.Format(time.RFC3339Nano),
+	}
+	// Become stopped/idle for 17+ hours.
+	w.observe(s, now.Add(-17*time.Hour-3*time.Second))
+	w.observe(s, now.Add(-17*time.Hour))
+	if !w.entries[21000].Stopped {
+		t.Fatal("fixture did not settle into stopped state")
+	}
+
+	// Verify hit-testing in both normal and compact modes while stopped/idle.
+	checkClickable := func(label string) {
+		t.Helper()
+		rows, summaries := watchPanelLayout(w.panelRows(), "desk-1", []watchDesktop{{ID: "desk-1", Name: "Desktop 1"}}, nil)
+		if len(rows) != 1 || rows[0].Sample.PID != 21000 {
+			t.Fatalf("%s: row dropped from panel layout: rows=%+v summaries=%+v", label, rows, summaries)
+		}
+		for _, compact := range []bool{false, true} {
+			frame := newWatchPanelFrame(rows, summaries, 0, 10, false)
+			frame.Compact = compact
+			rowH := panelRowHeight(compact)
+			for _, dy := range []int{0, rowH / 2, rowH - 1} {
+				p := frame.hit(100, 34+dy)
+				if !p.Active || p.Kind != "row" || p.Row.Sample.PID != 21000 || p.RowIndex != 0 {
+					t.Fatalf("%s compact=%v dy=%d: bad hit %+v", label, compact, dy, p)
+				}
+			}
+		}
+		state := watchTargetState{
+			Exists:        true,
+			RootAlive:     true,
+			RootStarted:   root,
+			WindowPID:     21000,
+			WindowStarted: root,
+			WindowTitle:   "Next unclaimed task",
+		}
+		if problem := watchTargetProblem(rows[0].Sample, state); problem != "" {
+			t.Fatalf("%s: target problem %s", label, problem)
+		}
+		if !watchSameClickSession(rows[0].Sample, w.entries[21000].Sample) {
+			t.Fatalf("%s: click session identity mismatch", label)
+		}
+	}
+
+	checkClickable("long-idle-stopped")
+
+	// Simulate WR102 heartbeat restart followed by WR108 AttachConsole failures.
+	w.unavailable("reader reconnecting; status unavailable", now.Add(-10*time.Minute))
+	checkClickable("after-WR102-restart")
+
+	w.entries[21000].unavailable("console read unavailable; retrying", now.Add(-1*time.Minute))
+	checkClickable("after-WR108-unavailable")
+}
+
+func TestWatchPanelHeightWithNoticePreservesRowAndSummaryHits(t *testing.T) {
+	rows := []watchEntry{{Sample: watchSample{Session: Session{PID: 1}}}, {Sample: watchSample{Session: Session{PID: 2}}}}
+	summaries := []watchPanelSummary{{DesktopID: "two", Text: "[ ] Go to Desktop 2", Toggle: true}}
+	base := watchPanelHeight(len(rows), len(summaries), panelRowHeight(true), false)
+	withNotice := watchPanelHeight(len(rows), len(summaries), panelRowHeight(true), true)
+	if withNotice <= base {
+		t.Fatalf("notice bar did not add height: base=%d withNotice=%d", base, withNotice)
+	}
+	f := newWatchPanelFrame(rows, summaries, 0, 6, false)
+	f.Compact = true
+	if p := f.hit(40, 34+10); p.Kind != "row" || p.RowIndex != 0 {
+		t.Fatalf("row 0 hit shifted: %+v", p)
+	}
+	if p := f.hit(40, 34+36+10); p.Kind != "row" || p.RowIndex != 1 {
+		t.Fatalf("row 1 hit shifted: %+v", p)
+	}
+	if p := f.hit(40, 34+2*36+10); p.Kind != "summary" {
+		t.Fatalf("summary hit shifted: %+v", p)
+	}
+	if p := f.hit(40, int(base)+4); p.Active {
+		t.Fatalf("notice bar area falsely matched as interactive target: %+v", p)
+	}
+}
