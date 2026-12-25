@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const watchRenameBusy = "Rename queued until the session is idle."
@@ -79,9 +80,16 @@ func watchHarnessRenameConfirmed(tool, name string, lines []string) bool {
 		}
 		return false
 	}
-	// The live composer is not transcript: Copilot's empty prompt shows a
-	// "❯ Type @ to mention files…" placeholder that would read as a new command.
-	if composer, ok := screenComposer("copilot", lines); ok {
+	if tool == "claude" && claudeBorderSessionName(lines) == name {
+		return true
+	}
+	// The live composer is not transcript: Copilot and Claude empty prompts can
+	// show a placeholder behind the prompt marker that would read as a new command.
+	if tool == "claude" {
+		if composer, ok := screenComposer("claude", lines); ok && strings.HasPrefix(strings.TrimSpace(lines[composer.start]), "───") {
+			lines = lines[:composer.start]
+		}
+	} else if composer, ok := screenComposer("copilot", lines); ok {
 		lines = lines[:composer.start]
 	}
 	command := ""
@@ -97,8 +105,10 @@ func watchHarnessRenameConfirmed(tool, name string, lines []string) bool {
 		if command != "/rename" && command != "/rename "+name {
 			continue
 		}
-		line = strings.Trim(strings.TrimSpace(line), "│ ║●•⎿✓✔ ")
-		for _, prefix := range []string{"conversation renamed to", "session renamed to", "session renamed", "renamed session to"} {
+		line = strings.TrimFunc(line, func(r rune) bool {
+			return unicode.IsSpace(r) || strings.ContainsRune("│║●•⎿✓✔", r)
+		})
+		for _, prefix := range []string{"conversation renamed to", "session renamed to", "session renamed", "session is named", "renamed session to"} {
 			if !strings.HasPrefix(strings.ToLower(line), prefix) {
 				continue
 			}
@@ -171,6 +181,9 @@ var errRenameUncertain = errors.New("Session rename submission is uncertain. Ins
 // prefix is an expected title transition, never proof of the saved name.
 func watchRenameTitleExpected(tool, before, after, name string) bool {
 	if before == after || after == name {
+		return true
+	}
+	if tool == "claude" && watchComparableTitle(after) == name {
 		return true
 	}
 	if tool == "codex" {
@@ -384,6 +397,20 @@ func watchApplyReviewedName(review watchNameReview) error {
 		return fmt.Errorf("Session renamed; window/tab rename failed: %w", err)
 	}
 	return nil
+}
+
+// Current Claude Code displays the active session name inside the top border
+// of the framed composer (for example: "────────── INBOX ─").
+func claudeBorderSessionName(lines []string) string {
+	composer, ok := screenComposer("claude", lines)
+	if !ok {
+		return ""
+	}
+	top := strings.TrimSpace(lines[composer.start])
+	if !strings.HasPrefix(top, "───") || !strings.HasSuffix(top, "─") {
+		return ""
+	}
+	return strings.TrimSpace(strings.Trim(top, "─"))
 }
 
 // Only the live framed prompt can supply a ghost-text candidate. A real
