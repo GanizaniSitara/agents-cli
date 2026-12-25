@@ -18,7 +18,8 @@ func screenComposer(tool string, lines []string) (composerRegion, bool) {
 	bottom := -1
 	for i := len(tail) - 1; i >= 0; i-- {
 		line := strings.TrimSpace(tail[i])
-		if !agyBorder(line) && !(strings.HasPrefix(line, "───") && strings.HasSuffix(line, "─")) {
+		isTopClaudeBorder := tool == "claude" && bottom > i+1 && strings.HasPrefix(line, "─") && strings.HasSuffix(line, "─") && strings.Count(line, "─") >= 2
+		if !agyBorder(line) && !(strings.HasPrefix(line, "───") && strings.HasSuffix(line, "─")) && !isTopClaudeBorder {
 			continue
 		}
 		if bottom > i+1 {

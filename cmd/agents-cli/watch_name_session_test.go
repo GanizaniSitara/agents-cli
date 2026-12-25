@@ -267,6 +267,25 @@ func TestClaudeRenameConfirmationCurrentOutputAndBorder(t *testing.T) {
 	if watchHarnessRenameConfirmed("claude", "INBOX", []string{"> /rename INBOX", "  ⎿ \u00a0Another live session goes by \"INBOX\", so this session is now \"INBOX 2\".", "──── INBOX 2 ─", ">\u00a0", "────────"}) {
 		t.Fatal("deduplicated fallback name must not confirm requested name")
 	}
+	// A pre-existing border must not confirm while /rename is still sitting unsubmitted in the composer.
+	unsubmitted := []string{
+		"──────────────────────────────────────────────── INBOX ─",
+		">\u00a0/rename INBOX",
+		"────────────────────────────────────────────────────────",
+	}
+	if watchHarnessRenameConfirmed("claude", "INBOX", unsubmitted) {
+		t.Fatal("unsubmitted composer draft falsely confirmed from pre-existing border")
+	}
+	// Long names in an 80-column console may leave fewer than 3 leading dashes.
+	longName := "Investigate long session name that nearly fills the eighty column border"
+	longBorder := []string{
+		"─ " + longName + " ─",
+		">\u00a0",
+		"────────────────────────────────────────────────────────────────────────",
+	}
+	if !watchHarnessRenameConfirmed("claude", longName, longBorder) {
+		t.Fatal("narrow border dashes prevented Claude rename confirmation")
+	}
 
 	// Claude may prefix its own window title with a status glyph after rename.
 	if !watchRenameTitleExpected("claude", "cmd.exe - claude", "✳ INBOX", "INBOX") {
@@ -274,6 +293,36 @@ func TestClaudeRenameConfirmationCurrentOutputAndBorder(t *testing.T) {
 	}
 	if watchRenameTitleExpected("claude", "cmd.exe - claude", "✳ OTHER", "INBOX") {
 		t.Fatal("unrelated Claude title was accepted")
+	}
+	if !watchRenameTitleMatches("claude", "✳ INBOX", "cmd.exe - claude", "INBOX") {
+		t.Fatal("Claude status-prefixed console title failed watchDoRename title guard")
+	}
+	if watchRenameTitleMatches("claude", "✳ OTHER", "cmd.exe - claude", "INBOX") {
+		t.Fatal("unrelated Claude title passed watchDoRename title guard")
+	}
+
+	// Saved names must persist for panel labels and Terminal tab matching even
+	// after the console title drifts or Claude adds a status glyph prefix.
+	saved := map[string]watchNameRecord{
+		watchNameKey(watchSample{Session: Session{PID: 1, AgentPID: 2}, RootStarted: "r", NamingAgentStarted: "a"}): {Name: "INBOX"},
+	}
+	claudeLaunch := watchSample{
+		Session:            Session{PID: 1, AgentPID: 2, Tool: "claude", Name: "OLD-SLUG", Title: "✳ INBOX"},
+		RootStarted:        "r",
+		NamingAgentStarted: "a",
+	}
+	watchApplyNameRecord(&claudeLaunch, saved, true)
+	if claudeLaunch.Name != "INBOX" {
+		t.Fatalf("Claude status-prefixed title did not apply saved panel name: got %q", claudeLaunch.Name)
+	}
+	codexDrifted := watchSample{
+		Session:            Session{PID: 1, AgentPID: 2, Tool: "codex", Title: "Find and reorder items"},
+		RootStarted:        "r",
+		NamingAgentStarted: "a",
+	}
+	watchApplyNameRecord(&codexDrifted, saved, true)
+	if codexDrifted.Name != "INBOX" {
+		t.Fatalf("drifted Codex title dropped saved name: got %q", codexDrifted.Name)
 	}
 
 	// End-to-end watchRenameHarness with bordered composer confirmation returns

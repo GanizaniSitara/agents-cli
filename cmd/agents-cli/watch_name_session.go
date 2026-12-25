@@ -392,6 +392,11 @@ func watchApplyReviewedName(review watchNameReview) error {
 	if err != nil {
 		return err
 	}
+	if review.Dir != "" {
+		// Persist the confirmed session name for the panel immediately so an
+		// application-title override in Terminal cannot lose the panel label.
+		_ = watchSaveName(review.Dir, s, watchNameRecord{Name: review.Name})
+	}
 	s.Title = title // The harness itself may already have changed its title.
 	if err := watchRenameWindow(s, review.Name); err != nil {
 		return fmt.Errorf("Session renamed; window/tab rename failed: %w", err)
@@ -400,14 +405,15 @@ func watchApplyReviewedName(review watchNameReview) error {
 }
 
 // Current Claude Code displays the active session name inside the top border
-// of the framed composer (for example: "────────── INBOX ─").
+// of the framed composer (for example: "────────── INBOX ─"). Require an empty
+// composer so an unsubmitted "/rename <name>" draft cannot confirm early.
 func claudeBorderSessionName(lines []string) string {
 	composer, ok := screenComposer("claude", lines)
-	if !ok {
+	if !ok || composer.draft != "" {
 		return ""
 	}
 	top := strings.TrimSpace(lines[composer.start])
-	if !strings.HasPrefix(top, "───") || !strings.HasSuffix(top, "─") {
+	if !strings.HasPrefix(top, "─") || !strings.HasSuffix(top, "─") || strings.Count(top, "─") < 2 {
 		return ""
 	}
 	return strings.TrimSpace(strings.Trim(top, "─"))
