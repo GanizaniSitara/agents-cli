@@ -10,6 +10,8 @@ import (
 type watchSample struct {
 	Reopen           *recentSession `json:"reopen,omitempty"`
 	ConsoleHWND      uintptr        `json:"console_hwnd,omitempty"`
+	TerminalTabIndex int            `json:"terminal_tab_index,omitempty"`
+	TerminalTabName  string         `json:"terminal_tab_name,omitempty"`
 	MasterPrompt     string         `json:"master_prompt,omitempty"`
 	MasterLines      []string       `json:"master_lines,omitempty"`
 	MasterCompletion string         `json:"master_completion,omitempty"`
@@ -124,6 +126,10 @@ func (w *watchTracker) observe(s watchSample, now time.Time) (notify bool) {
 		}
 	}()
 	old := e.Sample
+	if s.TerminalTabIndex == 0 && old.TerminalTabIndex > 0 && old.RootStarted == s.RootStarted && old.HWND == s.HWND {
+		s.TerminalTabIndex = old.TerminalTabIndex
+		s.TerminalTabName = old.TerminalTabName
+	}
 	if e.Order == 0 || watchPanelGroup(old) != watchPanelGroup(s) {
 		w.nextOrder++
 		e.Order = w.nextOrder
@@ -213,6 +219,16 @@ func (w *watchTracker) dismiss(pid uint32) {
 	if e := w.entries[pid]; e != nil {
 		e.Dismissed = true
 		e.Attention = false
+	}
+}
+
+func (w *watchTracker) rememberTerminalTab(s watchSample, tabIndex int, tabName string) {
+	if tabIndex <= 0 {
+		return
+	}
+	if e := w.entries[s.PID]; e != nil && watchSameClickSession(e.Sample, s) {
+		e.Sample.TerminalTabIndex = tabIndex
+		e.Sample.TerminalTabName = tabName
 	}
 }
 

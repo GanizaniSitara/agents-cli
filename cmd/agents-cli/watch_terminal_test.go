@@ -5,6 +5,7 @@ package main
 import (
 	"runtime"
 	"testing"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -86,5 +87,156 @@ func TestWatchTerminalTabUniqueCurrentTitle(t *testing.T) {
 		if index != test.index || problem != test.problem {
 			t.Fatalf("%q in %q: %d / %s", test.title, test.names, index, problem)
 		}
+	}
+}
+
+func TestWatchTerminalSelectTabFallbacks(t *testing.T) {
+	tests := []struct {
+		name         string
+		consoleTitle string
+		sample       watchSample
+		tabs         []string
+		wantIndex    int
+		wantProblem  string
+	}{
+		{
+			name:         "exact console title match",
+			consoleTitle: "Task alpha",
+			sample:       watchSample{Session: Session{Tool: "codex", Title: "Other", Name: "CODEX2"}},
+			tabs:         []string{"Shell", "Task alpha"},
+			wantIndex:    1,
+		},
+		{
+			name:         "renamed tab matched by saved name for codex",
+			consoleTitle: "Find and reorder items",
+			sample:       watchSample{Session: Session{Tool: "codex", Title: "Find and reorder items", Name: "CODEX2"}},
+			tabs:         []string{"Shell", "CODEX2"},
+			wantIndex:    1,
+		},
+		{
+			name:         "renamed tab matched by saved name for vibe",
+			consoleTitle: ">> Next unclaimed task",
+			sample:       watchSample{Session: Session{Tool: "vibe", Title: "Next unclaimed task", Name: "VIBE2"}},
+			tabs:         []string{"VIBE2", "Other"},
+			wantIndex:    0,
+		},
+		{
+			name:         "comparable title strips vibe and spinner prefixes",
+			consoleTitle: ">> Next unclaimed task",
+			sample:       watchSample{Session: Session{Tool: "vibe", Title: "? Next unclaimed task"}},
+			tabs:         []string{"Shell", "Next unclaimed task"},
+			wantIndex:    1,
+		},
+		{
+			name:         "single tab verified owner succeeds even with custom tab title",
+			consoleTitle: "Find and reorder items",
+			sample:       watchSample{Session: Session{Tool: "codex", Title: "Find and reorder items"}},
+			tabs:         []string{"Renamed Tab"},
+			wantIndex:    0,
+		},
+		{
+			name:         "saved tab name matches after console title drifts",
+			consoleTitle: "Updated topic",
+			sample:       watchSample{Session: Session{Tool: "vibe", Title: "Updated topic"}, TerminalTabName: "Pinned Tab"},
+			tabs:         []string{"Shell", "Pinned Tab"},
+			wantIndex:    1,
+		},
+		{
+			name:         "saved tab index resolves renamed multi-tab session",
+			consoleTitle: "Updated topic",
+			sample:       watchSample{Session: Session{Tool: "codex", Title: "Updated topic"}, TerminalTabIndex: 2},
+			tabs:         []string{"Tab A", "Manual Rename"},
+			wantIndex:    1,
+		},
+		{
+			name:         "saved tab index disambiguates duplicate tab titles",
+			consoleTitle: "codex",
+			sample:       watchSample{Session: Session{Tool: "codex", Title: "codex"}, TerminalTabIndex: 2},
+			tabs:         []string{"codex", "codex"},
+			wantIndex:    1,
+		},
+		{
+			name:         "out of range saved tab index fails closed",
+			consoleTitle: "Updated topic",
+			sample:       watchSample{Session: Session{Tool: "codex", Title: "Updated topic"}, TerminalTabIndex: 5},
+			tabs:         []string{"Tab A", "Tab B"},
+			wantIndex:    -1,
+			wantProblem:  "terminal-tab-not-found",
+		},
+		{
+			name:         "ambiguous duplicate titles without saved index reports ambiguous",
+			consoleTitle: "codex",
+			sample:       watchSample{Session: Session{Tool: "codex", Title: "codex"}},
+			tabs:         []string{"codex", "codex"},
+			wantIndex:    -1,
+			wantProblem:  "terminal-tab-ambiguous",
+		},
+		{
+			name:         "multi-tab mismatch without fallbacks reports not found",
+			consoleTitle: "Task alpha",
+			sample:       watchSample{Session: Session{Tool: "vibe", Title: "Task alpha"}},
+			tabs:         []string{"Tab A", "Tab B"},
+			wantIndex:    -1,
+			wantProblem:  "terminal-tab-not-found",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			idx, problem := watchTerminalSelectTabIndex(tc.consoleTitle, tc.sample, tc.tabs)
+			if idx != tc.wantIndex || problem != tc.wantProblem {
+				t.Fatalf("got (%d, %q), want (%d, %q)", idx, problem, tc.wantIndex, tc.wantProblem)
+			}
+		})
+	}
+}
+
+func TestWatchTerminalFallbackEligibilityAndMemory(t *testing.T) {
+	for _, problem := range []string{
+		"terminal-tab-not-found",
+		"terminal-tab-ambiguous",
+		"terminal-tab-timeout",
+		"terminal-tab-title-empty",
+		"terminal-accessibility-unavailable",
+		"terminal-helper-failed",
+	} {
+		if !watchTerminalFallbackEligible(problem) {
+			t.Fatalf("%s should allow verified-HWND fallback", problem)
+		}
+	}
+	for _, problem := range []string{
+		"",
+		"terminal-console-changed",
+		"terminal-tab-changed",
+		"terminal-tab-selection-failed",
+		"terminal-tab-selection-unconfirmed",
+	} {
+		if watchTerminalFallbackEligible(problem) {
+			t.Fatalf("%s must not fall back to activating a stale window", problem)
+		}
+	}
+
+	w := newWatchTracker(time.Second)
+	now := time.Now()
+	s := watchSample{
+		Session:     Session{PID: 42, AgentPID: 43, Tool: "codex", State: "idle", Started: "s1"},
+		HWND:        100,
+		RootStarted: "r1",
+		DesktopID:   "d1",
+	}
+	w.observe(s, now)
+	w.rememberTerminalTab(s, 2, "CODEX2")
+	// Subsequent worker samples do not run UIA and omit tab metadata.
+	s.Title = "Find and reorder items"
+	w.observe(s, now.Add(time.Second))
+	got := w.entries[42].Sample
+	if got.TerminalTabIndex != 2 || got.TerminalTabName != "CODEX2" {
+		t.Fatalf("lost remembered terminal tab across observe: %+v", got)
+	}
+	// Replacing the HWND clears the remembered tab metadata.
+	s.HWND = 200
+	w.observe(s, now.Add(2*time.Second))
+	got = w.entries[42].Sample
+	if got.TerminalTabIndex != 0 || got.TerminalTabName != "" {
+		t.Fatalf("retained stale terminal tab after HWND change: %+v", got)
 	}
 }

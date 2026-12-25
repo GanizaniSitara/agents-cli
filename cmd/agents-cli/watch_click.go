@@ -24,6 +24,8 @@ func watchPanelRenderKey(rows []watchEntry, summaries []watchPanelSummary, offse
 		paintRows[i].Sample.MasterCompletion = ""
 		paintRows[i].Sample.MasterPrompt = ""
 		paintRows[i].Sample.MasterLines = nil
+		paintRows[i].Sample.TerminalTabIndex = 0
+		paintRows[i].Sample.TerminalTabName = ""
 	}
 	b, _ := json.Marshal(struct {
 		Rows             []watchEntry
