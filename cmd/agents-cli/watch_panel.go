@@ -154,6 +154,8 @@ func watchPanel(a *watchApp) error {
 	desktopDone := make(chan desktopResult, 1)
 	switching := false
 	desktopProblem := ""
+	actionNotice := ""
+	var actionNoticeUntil time.Time
 	goDesktop := func(target string, p watchPanelPress, y int) {
 		if switching || target == "" {
 			return
@@ -299,7 +301,11 @@ func watchPanel(a *watchApp) error {
 		} // keep the panel still through mouse-up
 		area := watchPositionMonitor(monitors, settings).Work
 		n := len(rows)
-		capacity = watchPanelCapacity(area.Bottom-area.Top, len(summaries), panelRowHeight(settings.CompactMode))
+		availHeight := area.Bottom - area.Top
+		if actionNotice != "" {
+			availHeight -= watchNoticeHeight
+		}
+		capacity = watchPanelCapacity(availHeight, len(summaries), panelRowHeight(settings.CompactMode))
 		if n > capacity {
 			n = capacity
 		}
@@ -310,7 +316,7 @@ func watchPanel(a *watchApp) error {
 		if offset > maxOffset {
 			offset = maxOffset
 		}
-		height := int32(34 + n*panelRowHeight(settings.CompactMode) + len(summaries)*28)
+		height := watchPanelHeight(n, len(summaries), panelRowHeight(settings.CompactMode), actionNotice != "")
 		width := int32(360)
 		flags := uintptr(0x10)
 		if !settings.Hidden {
@@ -319,6 +325,22 @@ func watchPanel(a *watchApp) error {
 		position := watchPanelPosition(area, width, height, settings.Position)
 		watchUser.NewProc("SetWindowPos").Call(hwnd, ^uintptr(0), uintptr(position.X), uintptr(position.Y), uintptr(width), uintptr(height), flags)
 		watchUser.NewProc("InvalidateRect").Call(hwnd, 0, 0)
+	}
+	setNotice := func(text string) {
+		if actionNotice == text && (text == "" || !actionNoticeUntil.IsZero()) {
+			if text != "" {
+				actionNoticeUntil = time.Now().Add(6 * time.Second)
+			}
+			return
+		}
+		actionNotice = text
+		if text != "" {
+			actionNoticeUntil = time.Now().Add(6 * time.Second)
+		} else {
+			actionNoticeUntil = time.Time{}
+		}
+		lastRender = ""
+		resize()
 	}
 	finishDrag := func() {
 		if !dragging {
@@ -493,7 +515,14 @@ func watchPanel(a *watchApp) error {
 						}
 					}
 					if watchTerminalFallbackEligible(result.Problem) {
-						a.activateWatchRowSelected(request.Press, request.ReleaseY, theme, true)
+						outcome := a.activateWatchRowSelected(request.Press, request.ReleaseY, theme, true)
+						if outcome == "activation-requested" {
+							setNotice(watchActionNotice(result.Problem))
+						} else if notice := watchActionNotice(outcome); notice != "" {
+							setNotice(notice)
+						}
+					} else {
+						setNotice(watchActionNotice(result.Problem))
 					}
 					return 0
 				}
@@ -504,14 +533,20 @@ func watchPanel(a *watchApp) error {
 					request.Press.Row.Sample.TerminalTabIndex = result.TabIndex
 					request.Press.Row.Sample.TerminalTabName = result.TabName
 				}
-				if a.activateWatchRowSelected(request.Press, request.ReleaseY, theme, true) == "activation-requested" && request.Press.Trigger == "first-row-shortcut" {
-					go func() {
-						s := request.Press.Row.Sample
-						focusResult := watchTerminalHelper(terminalContext, s, "terminal-focus")
-						if focusResult.Problem != "" {
-							_ = watchAppendClick(a.dir, watchClickRecord{Time: time.Now(), PID: s.PID, HWND: s.HWND, Trigger: request.Press.Trigger, Outcome: focusResult.Problem})
-						}
-					}()
+				outcome := a.activateWatchRowSelected(request.Press, request.ReleaseY, theme, true)
+				if outcome == "activation-requested" {
+					setNotice("")
+					if request.Press.Trigger == "first-row-shortcut" {
+						go func() {
+							s := request.Press.Row.Sample
+							focusResult := watchTerminalHelper(terminalContext, s, "terminal-focus")
+							if focusResult.Problem != "" {
+								_ = watchAppendClick(a.dir, watchClickRecord{Time: time.Now(), PID: s.PID, HWND: s.HWND, Trigger: request.Press.Trigger, Outcome: focusResult.Problem})
+							}
+						}()
+					}
+				} else if notice := watchActionNotice(outcome); notice != "" {
+					setNotice(notice)
 				}
 			default:
 			}
@@ -654,8 +689,10 @@ func watchPanel(a *watchApp) error {
 					}
 					// A failed desktop pull must not dead-end the rotation: fall
 					// through to the next attention candidate and log each attempt.
+					lastOutcome := ""
 					for attempt := 0; attempt < len(rows)+1; attempt++ {
 						outcome := a.activateWatchRow(p, p.Y, theme)
+						lastOutcome = outcome
 						if !pendingFirstRow || (outcome != "desktop-move-failed" && outcome != "terminal-tab-not-found" && outcome != "terminal-tab-ambiguous") {
 							break
 						}
@@ -672,6 +709,11 @@ func watchPanel(a *watchApp) error {
 						next.Trigger = "first-row-shortcut"
 						a.logClick(next, next.Y, watchReadTarget(next.Row.Sample), "shortcut-received", false, false)
 						p = next
+					}
+					if notice := watchActionNotice(lastOutcome); notice != "" {
+						setNotice(notice)
+					} else if lastOutcome == "activation-requested" {
+						setNotice("")
 					}
 					watchSetLift(window, true)
 				} else {
@@ -727,11 +769,15 @@ func watchPanel(a *watchApp) error {
 			if offset >= len(rows) {
 				offset = 0
 			}
+			if actionNotice != "" && !actionNoticeUntil.IsZero() && time.Now().After(actionNoticeUntil) {
+				actionNotice = ""
+				actionNoticeUntil = time.Time{}
+			}
 			if !settings.Hidden && !pressed.Active && !dragging {
 				frame := newWatchPanelFrame(rows, summaries, offset, capacity, false)
-				key := fmt.Sprintf("%d|%d|%s|%v", len(frame.Rows), len(desktops), currentDesktop, summaries)
+				key := fmt.Sprintf("%d|%d|%v|%d|%s|%v|%s", len(frame.Rows), len(desktops), settings.CompactMode, offset, currentDesktop, summaries, actionNotice)
 				a.mu.Lock()
-				header := fmt.Sprintf("%d|%d|%s", stoppedCount, unknownCount, a.problemCode)
+				header := fmt.Sprintf("%d|%d|%s|%s|%s", stoppedCount, unknownCount, a.problemCode, a.shelfProblem, desktopProblem)
 				a.mu.Unlock()
 				tick := time.Now().Unix() / 10
 				if key != lastRender {
@@ -874,11 +920,14 @@ func watchPanel(a *watchApp) error {
 			if !p.Active {
 				// Diagnose a missed down event without ever using release to
 				// choose an activation target.
-				candidate := painted.hit(int(int16(lp)), int(int16(lp>>16)))
+				rx, ry := int(int16(lp)), int(int16(lp>>16))
+				candidate := painted.hit(rx, ry)
 				if candidate.Kind == "row" {
 					candidate.Screen = watchPoint{int32(candidate.X), int32(candidate.Y)}
 					watchUser.NewProc("ClientToScreen").Call(window, uintptr(unsafe.Pointer(&candidate.Screen)))
 					a.logClick(candidate, candidate.Y, watchReadTarget(candidate.Row.Sample), "release-without-press", false, false)
+				} else if ry >= 34 {
+					_ = watchAppendClick(a.dir, watchClickRecord{Time: time.Now(), Y: ry, ReleaseY: ry, RowIndex: -1, Outcome: "panel-miss", PaintGeneration: painted.Generation, PaintedPanelTop: painted.PanelTop})
 				}
 				return 0
 			}
@@ -945,6 +994,9 @@ func watchPanel(a *watchApp) error {
 					a.mu.Unlock()
 					offset = 0
 					resize()
+				} else {
+					_ = watchAppendClick(a.dir, watchClickRecord{Time: time.Now(), PressTime: p.Time, Y: p.Y, ReleaseY: releaseY, ScreenY: p.Screen.Y, RowIndex: -1, Label: p.Summary.Text, Outcome: "summary-not-selectable", PaintGeneration: p.Generation, PaintedPanelTop: p.PanelTop})
+					setNotice(watchActionNotice("summary-not-selectable"))
 				}
 				return 0
 			}
@@ -962,6 +1014,7 @@ func watchPanel(a *watchApp) error {
 			a.mu.Unlock()
 			if problem != "" {
 				a.logClick(p, releaseY, state, problem, false, false)
+				setNotice(watchActionNotice(problem))
 				return 0
 			}
 			parkTop := 34
@@ -1005,7 +1058,12 @@ func watchPanel(a *watchApp) error {
 			// A row click on another desktop pulls that window onto the
 			// current desktop during activation; the owner's desktop never
 			// switches. Desktop summaries keep the explicit go-to action.
-			a.activateWatchRow(p, releaseY, theme)
+			outcome := a.activateWatchRow(p, releaseY, theme)
+			if notice := watchActionNotice(outcome); notice != "" {
+				setNotice(notice)
+			} else if outcome == "activation-requested" {
+				setNotice("")
+			}
 			watchSetLift(window, true)
 			return 0
 		case 0x14: // WM_ERASEBKGND: the paint buffer supplies the background.
@@ -1072,8 +1130,8 @@ func watchPanel(a *watchApp) error {
 			watchText(dc, "Hide", 324, 8, 358, 30)
 			{
 				for i, row := range frame.Rows {
-					top := int32(34 + i*panelRowHeight(settings.CompactMode))
-					bounds := watchRect{0, top, 360, top + int32(panelRowHeight(settings.CompactMode))}
+					top := int32(34 + i*panelRowHeight(frame.Compact))
+					bounds := watchRect{0, top, 360, top + int32(panelRowHeight(frame.Compact))}
 					if bounds.Bottom <= ps.Rect.Top || bounds.Top >= ps.Rect.Bottom {
 						continue
 					}
@@ -1104,7 +1162,7 @@ func watchPanel(a *watchApp) error {
 					colour := theme.rowColour(phase)
 					metadata := theme.colour(theme.Metadata)
 					if prominent := watchProminentStatus(phase); prominent != "" {
-						watchFill(dc, watchRect{0, top, 360, top + int32(panelRowHeight(settings.CompactMode)) - 1}, theme.rowColour(phase))
+						watchFill(dc, watchRect{0, top, 360, top + int32(panelRowHeight(frame.Compact)) - 1}, theme.rowColour(phase))
 						colour, metadata = theme.colour("#191919"), theme.colour("#493713")
 						if row.Parked {
 							colour, metadata = theme.colour("#D4D9DE"), theme.colour("#B2B8BF")
@@ -1147,7 +1205,7 @@ func watchPanel(a *watchApp) error {
 							meta += " (go to)"
 						}
 					}
-					metadataTop := top + int32(panelRowHeight(settings.CompactMode)) - 16
+					metadataTop := top + int32(panelRowHeight(frame.Compact)) - 16
 					watchText(dc, meta+" | "+watchRowActivity(row.Sample), 12, metadataTop, 270, metadataTop+17)
 					watchText(dc, row.Sample.displayTool(), 276, metadataTop, 328, metadataTop+17)
 					if !frame.Compact && shortcutProblem == "" && watchShortcutModifiers(settings.Shortcuts) != 0 {
@@ -1174,6 +1232,12 @@ func watchPanel(a *watchApp) error {
 					top := int32(34 + len(frame.Rows)*panelRowHeight(frame.Compact) + i*28)
 					watchGDI.NewProc("SetTextColor").Call(dc, theme.colour(theme.Metadata))
 					watchText(dc, summary.Text, 12, top+4, 350, top+26)
+				}
+				if actionNotice != "" {
+					top := int32(34 + len(frame.Rows)*panelRowHeight(frame.Compact) + len(frame.Summaries)*28)
+					watchFill(dc, watchRect{0, top, 360, top + watchNoticeHeight}, theme.colour("#2d2417"))
+					watchGDI.NewProc("SetTextColor").Call(dc, theme.rowColour("error"))
+					watchText(dc, actionNotice, 12, top+4, 348, top+watchNoticeHeight-2)
 				}
 			}
 			watchGDI.NewProc("SelectObject").Call(dc, old)
