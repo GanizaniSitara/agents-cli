@@ -27,7 +27,7 @@ var codexFooterWarnings = regexp.MustCompile(`^\s+⚠\s+\d+\s+warnings?(?:\s+·\
 
 func watchHarnessRenameSupported(tool string) bool {
 	switch tool {
-	case "agy", "claude", "copilot", "codex":
+	case "agy", "claude", "copilot", "codex", "vibe":
 		return true
 	}
 	return false
@@ -57,6 +57,15 @@ func watchRenameComposerEmpty(tool string, lines []string) bool {
 }
 
 func watchHarnessRenameConfirmed(tool, name string, lines []string) bool {
+	if tool == "vibe" {
+		for i := len(lines) - 1; i >= 0; i-- {
+			line := strings.TrimSpace(lines[i])
+			if strings.HasPrefix(line, "✓ Session renamed to ") {
+				return line == "✓ Session renamed to \""+name+"\"."
+			}
+		}
+		return false
+	}
 	if tool == "codex" {
 		tail := trimBlankTail(lines)
 		// Current Codex adds a shortcuts/warnings row below the model row.
@@ -183,6 +192,9 @@ func watchRenameTitleExpected(tool, before, after, name string) bool {
 	if before == after || after == name {
 		return true
 	}
+	if tool == "agy" && after == "Antigravity CLI · "+name {
+		return true
+	}
 	if tool == "claude" && watchComparableTitle(after) == name {
 		return true
 	}
@@ -288,7 +300,11 @@ func watchApplyReviewedName(review watchNameReview) error {
 	if err != nil {
 		return err
 	}
-	if before.Title != s.Title {
+	if review.FromSelf {
+		// Harnesses can change the caption from a permission prompt to the
+		// thread name while the calling turn finishes.
+		s.Title = before.Title
+	} else if before.Title != s.Title {
 		return errors.New("Title changed. Reopen Rename.")
 	}
 	state := watchRenameState(s.Tool, before.Lines)
