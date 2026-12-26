@@ -121,3 +121,18 @@ func TestWatchBackgroundCommandRunsAtNormalPriority(t *testing.T) {
 		t.Fatal("panel process must not run at BELOW_NORMAL_PRIORITY_CLASS")
 	}
 }
+
+func TestWatchCompactModeDefaultsOnAndPersistsOff(t *testing.T) {
+	dir := t.TempDir()
+	if !loadWatchSettings(dir).CompactMode {
+		t.Fatal("fresh watcher settings should default to compact mode")
+	}
+	s := loadWatchSettings(dir)
+	s.CompactMode = false
+	if err := saveWatchSettings(dir, s); err != nil {
+		t.Fatal(err)
+	}
+	if loadWatchSettings(dir).CompactMode {
+		t.Fatal("explicit compact_mode=false was not preserved")
+	}
+}

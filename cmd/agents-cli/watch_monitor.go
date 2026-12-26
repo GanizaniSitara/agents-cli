@@ -26,7 +26,7 @@ type watchMonitor struct {
 
 type watchSettings struct {
 	IncludeErrorSessions  bool        `json:"include_error_sessions,omitempty"`
-	CompactMode           bool        `json:"compact_mode,omitempty"`
+	CompactMode           bool        `json:"compact_mode"`
 	SuggestSessionNames   bool        `json:"suggest_session_names,omitempty"`
 	SelectionBlinkStyle   string      `json:"selection_blink_style,omitempty"`
 	MovePointerOnShortcut bool        `json:"move_pointer_on_shortcut,omitempty"`
@@ -130,8 +130,8 @@ func monitorLabel(m watchMonitor) string {
 }
 
 func loadWatchSettings(dir string) watchSettings {
-	// An explicit "Off" is saved and overrides these defaults.
-	settings := watchSettings{FirstRowShortcut: watchDefaultFirstRowShortcut, RenameShortcut: watchDefaultRenameShortcut}
+	// An explicit "Off" or false is saved and overrides these defaults.
+	settings := watchSettings{CompactMode: true, FirstRowShortcut: watchDefaultFirstRowShortcut, RenameShortcut: watchDefaultRenameShortcut}
 	if b, err := os.ReadFile(filepath.Join(dir, "settings.json")); err == nil {
 		_ = json.Unmarshal(b, &settings)
 	}
