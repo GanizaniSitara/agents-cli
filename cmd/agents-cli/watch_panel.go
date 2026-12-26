@@ -572,7 +572,7 @@ func watchPanel(a *watchApp) error {
 							s := request.Press.Row.Sample
 							focusResult := watchTerminalHelper(terminalContext, s, "terminal-focus")
 							if focusResult.Problem != "" {
-								_ = watchAppendClick(a.dir, watchClickRecord{Time: time.Now(), PID: s.PID, HWND: s.HWND, Trigger: request.Press.Trigger, Outcome: focusResult.Problem})
+								a.queueClickRecord(watchClickRecord{Time: time.Now(), PID: s.PID, HWND: s.HWND, Trigger: request.Press.Trigger, Outcome: focusResult.Problem})
 							}
 						}()
 					}
@@ -612,7 +612,7 @@ func watchPanel(a *watchApp) error {
 					firstRowForeground = foreground
 					watchUser.NewProc("SetTimer").Call(window, 3, 25, 0)
 				} else if !ok {
-					_ = watchAppendClick(a.dir, watchClickRecord{Time: time.Now(), Trigger: "first-row-shortcut", Outcome: "shortcut-no-eligible-target", ForegroundAfter: foreground, ForegroundPID: watchWindowPID(foreground)})
+					a.queueClickRecord(watchClickRecord{Time: time.Now(), Trigger: "first-row-shortcut", Outcome: "shortcut-no-eligible-target", ForegroundAfter: foreground, ForegroundPID: watchWindowPID(foreground)})
 				}
 				return 0
 			}
@@ -982,7 +982,7 @@ func watchPanel(a *watchApp) error {
 					a.logClick(candidate, candidate.Y, watchReadTarget(candidate.Row.Sample), "release-without-press", false, false)
 					setNotice(watchActionNotice("release-without-press"))
 				} else if ry >= 34 {
-					_ = watchAppendClick(a.dir, watchClickRecord{Time: time.Now(), Y: ry, ReleaseY: ry, RowIndex: -1, Outcome: "panel-miss", PaintGeneration: painted.Generation, PaintedPanelTop: painted.PanelTop})
+					a.queueClickRecord(watchClickRecord{Time: time.Now(), Y: ry, ReleaseY: ry, RowIndex: -1, Outcome: "panel-miss", PaintGeneration: painted.Generation, PaintedPanelTop: painted.PanelTop})
 				}
 				return 0
 			}
@@ -1050,7 +1050,7 @@ func watchPanel(a *watchApp) error {
 					offset = 0
 					resize()
 				} else {
-					_ = watchAppendClick(a.dir, watchClickRecord{Time: time.Now(), PressTime: p.Time, Y: p.Y, ReleaseY: releaseY, ScreenY: p.Screen.Y, RowIndex: -1, Label: p.Summary.Text, Outcome: "summary-not-selectable", PaintGeneration: p.Generation, PaintedPanelTop: p.PanelTop})
+					a.queueClickRecord(watchClickRecord{Time: time.Now(), PressTime: p.Time, Y: p.Y, ReleaseY: releaseY, ScreenY: p.Screen.Y, RowIndex: -1, Label: p.Summary.Text, Outcome: "summary-not-selectable", PaintGeneration: p.Generation, PaintedPanelTop: p.PanelTop})
 					setNotice(watchActionNotice("summary-not-selectable"))
 				}
 				return 0

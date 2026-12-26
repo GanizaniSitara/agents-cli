@@ -21,6 +21,7 @@ type watchOutput struct {
 	status   []byte
 	settings *watchSettings
 	events   [][]byte
+	clicks   [][]byte
 	probe    watchUIProbe
 }
 
@@ -36,10 +37,22 @@ func (o *watchOutput) queueEvent(b []byte) {
 	o.events = append(o.events, b)
 }
 
-func (o *watchOutput) flush(writeStatus func([]byte), writeSettings func(watchSettings), writeEvents func([][]byte)) {
+// queueClick bounds the pending click records the same way as events; the
+// writer thread performs the clicks.jsonl append.
+func (o *watchOutput) queueClick(b []byte) {
 	o.mu.Lock()
-	b, s, events := o.status, o.settings, o.events
-	o.status, o.settings, o.events = nil, nil, nil
+	defer o.mu.Unlock()
+	if len(o.clicks) == 64 {
+		copy(o.clicks, o.clicks[1:])
+		o.clicks = o.clicks[:63]
+	}
+	o.clicks = append(o.clicks, b)
+}
+
+func (o *watchOutput) flush(writeStatus func([]byte), writeSettings func(watchSettings), writeEvents func([][]byte), writeClicks func([][]byte)) {
+	o.mu.Lock()
+	b, s, events, clicks := o.status, o.settings, o.events, o.clicks
+	o.status, o.settings, o.events, o.clicks = nil, nil, nil, nil
 	o.mu.Unlock()
 	defer o.probe.step("idle")
 	if s != nil {
@@ -53,6 +66,10 @@ func (o *watchOutput) flush(writeStatus func([]byte), writeSettings func(watchSe
 	if len(events) > 0 {
 		o.probe.step("events.write")
 		writeEvents(events)
+	}
+	if len(clicks) > 0 {
+		o.probe.step("clicks.write")
+		writeClicks(clicks)
 	}
 }
 
@@ -80,6 +97,10 @@ func (a *watchApp) writeOutput() {
 				if _, err = f.Write(append(b, '\n')); err != nil {
 					return
 				}
+			}
+		}, func(lines [][]byte) {
+			for _, b := range lines {
+				_ = appendClickLine(a.dir, b)
 			}
 		})
 	}

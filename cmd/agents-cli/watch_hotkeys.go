@@ -497,7 +497,7 @@ func (a *watchApp) activateWatchRowSelected(p watchPanelPress, releaseY int, the
 		var after watchRect
 		watchUser.NewProc("GetWindowRect").Call(row.Sample.HWND, uintptr(unsafe.Pointer(&after)))
 		foreground, _, _ := watchUser.NewProc("GetForegroundWindow").Call()
-		_ = watchAppendClick(a.dir, watchClickRecord{Time: time.Now(), PID: row.Sample.PID, HWND: row.Sample.HWND,
+		a.queueClickRecord(watchClickRecord{Time: time.Now(), PID: row.Sample.PID, HWND: row.Sample.HWND,
 			Outcome: "activation-geometry", BoundsBefore: &before, BoundsAfter: &after, WasMinimized: wasMinimized != 0,
 			ForegroundAfter: foreground, ForegroundPID: watchWindowPID(foreground), ForegroundTitle: watchWindowTitle(foreground)})
 	}()
