@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -246,5 +247,118 @@ func TestBusyCodexRequiresClearComposer(t *testing.T) {
 		if got := isSubmitted("codex", "first line continued", tc.lines, cursor); got != tc.want {
 			t.Errorf("screen %q: submitted=%v, want %v", tc.lines, got, tc.want)
 		}
+	}
+}
+
+func TestCodexWaitsForDraftBeforeEnter(t *testing.T) {
+	now := time.Now()
+	reads, enters := 0, 0
+	v := submissionVerifier{
+		now:   func() time.Time { return now },
+		sleep: func(d time.Duration) { now = now.Add(d) },
+		peek: func(uint32, int) (*peekResult, error) {
+			reads++
+			draft := "›"
+			switch reads {
+			case 2:
+				draft = "› fir"
+			case 3:
+				draft = "› first line"
+			}
+			return &peekResult{Lines: []string{"Working (1s • esc to interrupt)", draft}}, nil
+		},
+		key: func(uint32, string, string) error {
+			enters++
+			if reads != 3 {
+				t.Fatalf("Enter after %d reads, before observing the full draft", reads)
+			}
+			return nil
+		},
+	}
+	if !v.submitCodexDraft(&Session{Tool: "codex"}, "first line") || enters != 1 || reads != 4 {
+		t.Errorf("expected one Enter and a verified clear, got enters=%d reads=%d", enters, reads)
+	}
+}
+
+// Screens recorded from Codex 0.177.4 on 26 Dec 2026.
+func TestCodexDraftMatchesRecordedScreens(t *testing.T) {
+	footer := []string{"", "  GPT-6.2-Sol low · C:\\src · Wait 70 seconds", "  tab to queue message"}
+	for _, tc := range []struct {
+		name, text string
+		draft      []string
+		want       bool
+	}{
+		{"path wrapped mid-word", "look at C:/src/longdirectory/anotherlongfile.go and report", []string{"› look at C:/src/longdirectory/", "  anotherlongfile.go and report"}, true},
+		{"line feeds dropped", "first line\n\nsecond  para\n- bullet", []string{"› first linesecond  para- bullet"}, true},
+		{"paste pill", strings.Repeat("x", 1446), []string{"› [Pasted Content 1446 chars]"}, true},
+		{"partial paint", "Reply ACK2.", []string{"› R"}, false},
+		{"not painted yet", "Reply ACK2.", []string{"› Ask Codex to do anything"}, false},
+	} {
+		lines := append([]string{"Working (49s • esc to interrupt)", ""}, append(tc.draft, footer...)...)
+		if got := codexDraftMatches(tc.text, lines); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestCodexWaitsForPastePillToSettle(t *testing.T) {
+	now := time.Now()
+	reads, enters := 0, 0
+	drafts := []string{"› Ask Codex to do anything", "› [Pasted Content 1154 chars]e", "› [Pasted Content 1446 chars]", "› [Pasted Content 1446 chars]", "›"}
+	v := submissionVerifier{
+		now:   func() time.Time { return now },
+		sleep: func(d time.Duration) { now = now.Add(d) },
+		peek: func(uint32, int) (*peekResult, error) {
+			draft := drafts[min(reads, len(drafts)-1)]
+			reads++
+			return &peekResult{Lines: []string{"Working (1s • esc to interrupt)", draft}}, nil
+		},
+		key: func(uint32, string, string) error {
+			enters++
+			if reads != 4 {
+				t.Errorf("Enter after %d reads, before the paste settled", reads)
+			}
+			return nil
+		},
+	}
+	if !v.submitCodexDraft(&Session{Tool: "codex"}, strings.Repeat("x", 1446)) || enters != 1 {
+		t.Errorf("expected one Enter and a verified clear, got enters=%d", enters)
+	}
+}
+
+func TestCodexNeverPaintedDraftIsNotSubmitted(t *testing.T) {
+	now := time.Now()
+	v := submissionVerifier{
+		now:   func() time.Time { return now },
+		sleep: func(d time.Duration) { now = now.Add(d) },
+		peek: func(uint32, int) (*peekResult, error) {
+			return &peekResult{Lines: []string{"Working (1s • esc to interrupt)", "›"}}, nil
+		},
+		key: func(uint32, string, string) error { t.Error("Enter without an observed draft"); return nil },
+	}
+	if v.submitCodexDraft(&Session{Tool: "codex"}, "first line") {
+		t.Error("an empty composer that never showed the draft cannot confirm submission")
+	}
+}
+
+func TestCodexSlowClearIsVerifiedWithoutSecondEnter(t *testing.T) {
+	start := time.Now()
+	now, entered := start, time.Time{}
+	enters := 0
+	const lag = 2500 * time.Millisecond
+	v := submissionVerifier{
+		now:   func() time.Time { return now },
+		sleep: func(d time.Duration) { now = now.Add(d) },
+		peek: func(uint32, int) (*peekResult, error) {
+			draft := "›"
+			if now.Sub(start) >= lag && (entered.IsZero() || now.Sub(entered) < lag) {
+				draft = "› first line"
+			}
+			return &peekResult{Lines: []string{"Working (1s • esc to interrupt)", draft}}, nil
+		},
+		key: func(uint32, string, string) error { entered = now; enters++; return nil },
+	}
+	if !v.submitCodexDraft(&Session{Tool: "codex"}, "first line") || enters != 1 {
+		t.Errorf("slow clear: want verified with one Enter, got enters=%d", enters)
 	}
 }
