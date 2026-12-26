@@ -327,6 +327,14 @@ func watchFinishRename(ctx context.Context, exe string, r watchNameReview) error
 			}
 			return err
 		}
+		if err.Error() == watchRenameConversation {
+			if next := watchClearedConversation(ctx, r); next != "" {
+				r.Conversation = next
+				r.FromSelf = true // Clearing may also have changed the caption since the review.
+				input, _ = json.Marshal(r)
+				continue
+			}
+		}
 		if err.Error() != watchRenameBusy && err.Error() != watchRenameDraft {
 			watchRuntimeEvent(r.Dir, "name-apply-failed", err.Error(), 0)
 			return err

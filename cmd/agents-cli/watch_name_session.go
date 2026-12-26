@@ -23,6 +23,10 @@ const watchRenameBusy = "Rename queued until the session is idle."
 // until the owner sends or clears it.
 const watchRenameDraft = "Rename queued until the prompt is empty."
 
+// The conversation under review was replaced. watchFinishRename follows a
+// /clear into its successor; any other switch still needs a new review.
+const watchRenameConversation = "Claude conversation changed. Reopen Rename."
+
 var codexFooterWarnings = regexp.MustCompile(`^\s+⚠\s+\d+\s+warnings?(?:\s+·\s+f2 to view)?$`)
 
 func watchHarnessRenameSupported(tool string) bool {
@@ -274,7 +278,7 @@ func watchApplyReviewedName(review watchNameReview) error {
 		if s.Tool == "claude" && review.Conversation != "" {
 			_, record, err := claudeSessionRecord(s)
 			if err != nil || record.SessionID != review.Conversation {
-				return errors.New("Claude conversation changed. Reopen Rename.")
+				return errors.New(watchRenameConversation)
 			}
 		}
 		return nil
