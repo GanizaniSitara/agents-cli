@@ -26,7 +26,7 @@ type watchMonitor struct {
 
 type watchSettings struct {
 	IncludeErrorSessions  bool        `json:"include_error_sessions,omitempty"`
-	CompactMode           bool        `json:"compact_mode,omitempty"`
+	CompactMode           bool        `json:"compact_mode"`
 	SuggestSessionNames   bool        `json:"suggest_session_names,omitempty"`
 	SelectionBlinkStyle   string      `json:"selection_blink_style,omitempty"`
 	MovePointerOnShortcut bool        `json:"move_pointer_on_shortcut,omitempty"`
@@ -41,6 +41,30 @@ type watchSettings struct {
 	Monitor               string      `json:"monitor"`
 	Hidden                bool        `json:"hidden"`
 	IncludedDesktops      []string    `json:"included_desktops,omitempty"`
+}
+
+func watchWindowMonitor(hwnd uintptr, monitors []watchMonitor, settings watchSettings) watchMonitor {
+	if hwnd != 0 {
+		monitor, _, _ := watchUser.NewProc("MonitorFromWindow").Call(hwnd, 2) // MONITOR_DEFAULTTONEAREST
+		if monitor != 0 {
+			var info struct {
+				Size         uint32
+				Bounds, Work watchRect
+				Flags        uint32
+				Device       [32]uint16
+			}
+			info.Size = uint32(unsafe.Sizeof(info))
+			if ok, _, _ := watchUser.NewProc("GetMonitorInfoW").Call(monitor, uintptr(unsafe.Pointer(&info))); ok != 0 {
+				device := windows.UTF16ToString(info.Device[:])
+				for _, m := range monitors {
+					if m.Device == device {
+						return m
+					}
+				}
+			}
+		}
+	}
+	return watchPositionMonitor(monitors, settings)
 }
 
 func watchPositionMonitor(monitors []watchMonitor, settings watchSettings) watchMonitor {
@@ -129,9 +153,13 @@ func monitorLabel(m watchMonitor) string {
 	return fmt.Sprintf("Monitor %d | %s | %d x %d", m.Number, orientation, w, h)
 }
 
+func defaultWatchSettings() watchSettings {
+	// An explicit "Off" or false is saved and overrides these defaults.
+	return watchSettings{CompactMode: true, FirstRowShortcut: watchDefaultFirstRowShortcut, RenameShortcut: watchDefaultRenameShortcut}
+}
+
 func loadWatchSettings(dir string) watchSettings {
-	// An explicit "Off" is saved and overrides these defaults.
-	settings := watchSettings{FirstRowShortcut: watchDefaultFirstRowShortcut, RenameShortcut: watchDefaultRenameShortcut}
+	settings := defaultWatchSettings()
 	if b, err := os.ReadFile(filepath.Join(dir, "settings.json")); err == nil {
 		_ = json.Unmarshal(b, &settings)
 	}
