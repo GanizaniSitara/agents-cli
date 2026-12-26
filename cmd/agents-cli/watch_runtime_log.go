@@ -36,7 +36,7 @@ func openWatchOutput(dir string) (*os.File, error) {
 func watchBackgroundCommand(exe string, args []string, output *os.File) *exec.Cmd {
 	cmd := exec.Command(exe, args...)
 	cmd.Stdout, cmd.Stderr = output, output
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.DETACHED_PROCESS | windows.BELOW_NORMAL_PRIORITY_CLASS, HideWindow: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.DETACHED_PROCESS | windows.NORMAL_PRIORITY_CLASS, HideWindow: true}
 	return cmd
 }
 
