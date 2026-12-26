@@ -362,6 +362,19 @@ func watchPanel(a *watchApp) error {
 		if ok == 0 || cursor == lastDragCursor {
 			return
 		}
+		if !dragging {
+			if !pressed.Active || pressed.Kind != "header" {
+				return
+			}
+			dx, dy := cursor.X-pressed.Screen.X, cursor.Y-pressed.Screen.Y
+			width, _, _ := watchUser.NewProc("GetSystemMetrics").Call(68) // SM_CXDRAG
+			height, _, _ := watchUser.NewProc("GetSystemMetrics").Call(69) // SM_CYDRAG
+			if dx > -int32(width) && dx < int32(width) && dy > -int32(height) && dy < int32(height) {
+				return
+			}
+			dragging = true
+			pressed.Active = false
+		}
 		ok, _, _ = watchUser.NewProc("SetWindowPos").Call(hwnd, 0, uintptr(cursor.X-dragOffset.X), uintptr(cursor.Y-dragOffset.Y), 0, 0, 0x1|0x4|0x10)
 		if ok != 0 {
 			lastDragCursor = cursor
@@ -626,7 +639,7 @@ func watchPanel(a *watchApp) error {
 			}
 			// Keep the drag timer independent of foreground checks and panel refresh.
 			if wp == 2 {
-				if dragging {
+				if dragging || (pressed.Active && pressed.Kind == "header") {
 					buttons, _, _ := watchUser.NewProc("GetAsyncKeyState").Call(1)
 					if buttons&0x8000 == 0 {
 						finishDrag()
@@ -875,30 +888,26 @@ func watchPanel(a *watchApp) error {
 			}
 			return 0
 		case 0x201: // WM_LBUTTONDOWN: select the last fully painted target
-			x, y := int32(int16(lp)), int32(int16(lp>>16))
-			if x >= 0 && x < 96 && y >= 0 && y < 34 {
-				dragging = true
-				dragOffset = watchPoint{x, y}
-				lastDragCursor = dragOffset
-				watchUser.NewProc("ClientToScreen").Call(window, uintptr(unsafe.Pointer(&lastDragCursor)))
-				watchUser.NewProc("SetCapture").Call(window)
-				watchUser.NewProc("SetTimer").Call(window, 2, 16, 0)
-				return 0
-			}
 			pressed = painted.hit(int(int16(lp)), int(int16(lp>>16)))
 			if pressed.Active {
 				pressed.Time = time.Now()
 				pressed.Screen = watchPoint{int32(pressed.X), int32(pressed.Y)}
 				watchUser.NewProc("ClientToScreen").Call(window, uintptr(unsafe.Pointer(&pressed.Screen)))
 				watchUser.NewProc("SetCapture").Call(window)
+				if pressed.Kind == "header" {
+					dragOffset = watchPoint{int32(pressed.X), int32(pressed.Y)}
+					lastDragCursor = pressed.Screen
+					watchUser.NewProc("SetTimer").Call(window, 2, 16, 0)
+				}
 			}
 			return 0
 		case 0x200: // WM_MOUSEMOVE: header drag, without activating the window
-			if dragging && wp&1 != 0 {
+			if wp&1 != 0 && (dragging || (pressed.Active && pressed.Kind == "header")) {
 				moveDrag()
 			}
 			return 0
 		case 0x215, 0x1f: // capture lost / cancel mode: never activate
+			watchUser.NewProc("KillTimer").Call(window, 2)
 			finishDrag()
 			if pressed.Active {
 				p := pressed
@@ -911,6 +920,7 @@ func watchPanel(a *watchApp) error {
 			}
 			return 0
 		case 0x202: // WM_LBUTTONUP: use the saved press, never re-hit-test
+			watchUser.NewProc("KillTimer").Call(window, 2)
 			if dragging {
 				finishDrag()
 				return 0
