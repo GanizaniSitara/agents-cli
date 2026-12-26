@@ -57,20 +57,18 @@ func TestWatchPositionPersists(t *testing.T) {
 func TestWatchHeaderDragAreaMatchesEmptyHeaderAndExcludesButtons(t *testing.T) {
 	for _, pt := range []struct{ x, y int }{
 		{0, 0}, {48, 16}, {95, 16}, // Agents title zone
-		{130, 1}, {200, 32}, // top/bottom header padding strips
-		{240, 16}, // empty gap between Shelf badge and Settings
-		{358, 16}, // right edge
+		{240, 16}, {236, 0}, {244, 33}, // empty gap between Shelf badge and Settings
 	} {
 		if !watchHeaderDragArea(pt.x, pt.y) {
 			t.Fatalf("expected (%d,%d) to be draggable caption area", pt.x, pt.y)
 		}
 	}
 	for _, pt := range []struct{ x, y int }{
-		{120, 16}, // Recents
+		{120, 0}, {120, 16}, {120, 33}, // Recents (full height)
 		{190, 16}, // Shelf + badge
 		{280, 16}, // Settings
-		{335, 16}, // Hide
-		{50, 34},  // first session row
+		{335, 16}, {359, 0}, // Hide including top-right corner
+		{50, 34}, // first session row
 		{-1, 10}, {360, 10}, {10, -1},
 	} {
 		if watchHeaderDragArea(pt.x, pt.y) {
@@ -120,12 +118,18 @@ func TestWatchBackgroundCommandRunsAtNormalPriority(t *testing.T) {
 	if cmd.SysProcAttr.CreationFlags&windows.BELOW_NORMAL_PRIORITY_CLASS != 0 {
 		t.Fatal("panel process must not run at BELOW_NORMAL_PRIORITY_CLASS")
 	}
+	if cmd.SysProcAttr.CreationFlags&windows.NORMAL_PRIORITY_CLASS == 0 {
+		t.Fatal("panel process must explicitly request NORMAL_PRIORITY_CLASS")
+	}
 }
 
 func TestWatchCompactModeDefaultsOnAndPersistsOff(t *testing.T) {
 	dir := t.TempDir()
 	if !loadWatchSettings(dir).CompactMode {
 		t.Fatal("fresh watcher settings should default to compact mode")
+	}
+	if !(&watchApp{}).currentSettings().CompactMode {
+		t.Fatal("nil settings fallback should default to compact mode")
 	}
 	s := loadWatchSettings(dir)
 	s.CompactMode = false

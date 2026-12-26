@@ -360,19 +360,28 @@ func watchPanel(a *watchApp) error {
 		dragging = false
 		var rect watchRect
 		watchUser.NewProc("GetWindowRect").Call(hwnd, uintptr(unsafe.Pointer(&rect)))
-		if settings.Position != nil && rect.Left == dragStart.X && rect.Top == dragStart.Y {
+		if rect.Left == dragStart.X && rect.Top == dragStart.Y {
 			return
 		}
 		oldMonitor := settings.Monitor
 		monitors = watchMonitors()
 		settings.Position = &watchPoint{rect.Left, rect.Top}
-		settings.Monitor = watchPositionMonitor(monitors, settings).Device
+		dest := watchWindowMonitor(hwnd, monitors, settings)
+		settings.Monitor = dest.Device
 		a.persistSettings(settings)
-		area := watchPositionMonitor(monitors, settings).Work
-		clamped := watchPanelPosition(area, 360, rect.Bottom-rect.Top, settings.Position)
+		painted.PanelTop = rect.Top
+		clamped := watchPanelPosition(dest.Work, 360, rect.Bottom-rect.Top, settings.Position)
 		if clamped.X != rect.Left || clamped.Y != rect.Top || settings.Monitor != oldMonitor {
 			resize()
 		}
+	}
+	primaryMouseDown := func() bool {
+		vk := uintptr(1) // VK_LBUTTON
+		if swapped, _, _ := watchUser.NewProc("GetSystemMetrics").Call(23); swapped != 0 {
+			vk = 2 // VK_RBUTTON when mouse buttons are swapped
+		}
+		state, _, _ := watchUser.NewProc("GetAsyncKeyState").Call(vk)
+		return state&0x8000 != 0
 	}
 	beginNativeDrag := func(lp uintptr) uintptr {
 		if fg, _, _ := watchUser.NewProc("GetForegroundWindow").Call(); fg != 0 && fg != hwnd {
@@ -650,8 +659,20 @@ func watchPanel(a *watchApp) error {
 			}
 		case 0xA3, 0xA4, 0xA5: // Never maximize on caption double-click or open a system menu
 			return 0
+		case 0x112: // WM_SYSCOMMAND: avoid false panel-stall reports during modal move loop
+			if wp&0xFFF0 == 0xF010 {
+				a.ui.step("idle")
+			}
 		case 0x231: // WM_ENTERSIZEMOVE
-			dragging = true
+			if !dragging {
+				if fg, _, _ := watchUser.NewProc("GetForegroundWindow").Call(); fg != 0 && fg != hwnd {
+					prevDragForeground = fg
+				}
+				var rect watchRect
+				watchUser.NewProc("GetWindowRect").Call(hwnd, uintptr(unsafe.Pointer(&rect)))
+				dragStart = watchPoint{rect.Left, rect.Top}
+				dragging = true
+			}
 			a.ui.step("idle")
 			return 0
 		case 0x232: // WM_EXITSIZEMOVE
@@ -920,15 +941,17 @@ func watchPanel(a *watchApp) error {
 			}
 			return 0
 		case 0x200: // WM_MOUSEMOVE: promote header button drags into native window move
-			if pressed.Active && pressed.Kind == "header" && wp&1 != 0 {
+			if pressed.Active && pressed.Kind == "header" && wp&1 != 0 && primaryMouseDown() {
 				var cursor watchPoint
 				if ok, _, _ := watchUser.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&cursor))); ok != 0 {
 					dx, dy := cursor.X-pressed.Screen.X, cursor.Y-pressed.Screen.Y
-					if dx > 4 || dx < -4 || dy > 4 || dy < -4 {
+					if dx > 8 || dx < -8 || dy > 8 || dy < -8 {
 						pressed.Active = false
 						watchUser.NewProc("ReleaseCapture").Call()
-						screenLP := (uintptr(uint16(cursor.Y)) << 16) | uintptr(uint16(cursor.X))
-						beginNativeDrag(screenLP)
+						if primaryMouseDown() {
+							screenLP := (uintptr(uint16(cursor.Y)) << 16) | uintptr(uint16(cursor.X))
+							beginNativeDrag(screenLP)
+						}
 					}
 				}
 			}
@@ -1352,7 +1375,6 @@ func watchPanel(a *watchApp) error {
 	if !tray.update(0, 0) {
 		return fmt.Errorf("cannot create watcher tray icon")
 	}
-	defer tray.update(0, 2)
 	shellCtx, cancelShell := context.WithCancel(context.Background())
 	shellDone := make(chan struct{})
 	go func() {

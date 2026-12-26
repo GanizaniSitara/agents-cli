@@ -269,9 +269,10 @@ func runWatch(args []string) error {
 		return fmt.Errorf("watcher singleton: %w", err)
 	}
 	defer windows.CloseHandle(mutex)
-	// Keep the interactive panel process at normal priority so window dragging
-	// and clicks are not starved by busy normal-priority workloads; only the
-	// background console reader worker runs at below-normal priority.
+	// Keep the interactive panel process at normal priority (even if launched
+	// by a below-normal parent) so window dragging and clicks are never starved;
+	// only the background console reader worker runs at below-normal priority.
+	windows.SetPriorityClass(windows.CurrentProcess(), windows.NORMAL_PRIORITY_CLASS)
 	app := &watchApp{tracker: newWatchTracker(stable), dir: dir, stop: make(chan struct{}), policyQueue: make(chan watchSample, 16), policyAttempts: watchPolicyAttempts{}}
 	if data, err := os.ReadFile(statePath); err == nil {
 		var prior watchReceipt
