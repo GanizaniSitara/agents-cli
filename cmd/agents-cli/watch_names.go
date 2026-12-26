@@ -268,7 +268,7 @@ func watchReviewName(ctx context.Context, dir string, s watchSample) {
 	}
 }
 
-func watchFinishRename(ctx context.Context, exe string, r watchNameReview) {
+func watchFinishRename(ctx context.Context, exe string, r watchNameReview) error {
 	input, _ := json.Marshal(r)
 	for ctx.Err() == nil {
 		attempt, cancel := context.WithTimeout(ctx, 25*time.Second)
@@ -283,16 +283,16 @@ func watchFinishRename(ctx context.Context, exe string, r watchNameReview) {
 			if err = watchSaveName(r.Dir, r.Sample, watchNameRecord{Name: r.Name}); err != nil {
 				watchRuntimeEvent(r.Dir, "name-save-failed", err.Error(), 0)
 			}
-			return
+			return err
 		}
 		if err.Error() != watchRenameBusy && err.Error() != watchRenameDraft {
 			watchRuntimeEvent(r.Dir, "name-apply-failed", err.Error(), 0)
-			return
+			return err
 		}
 		for {
 			select {
 			case <-ctx.Done():
-				return
+				return ctx.Err()
 			case <-time.After(3 * time.Second):
 			}
 			if !watchRenameStillBusy(r) {
@@ -300,6 +300,7 @@ func watchFinishRename(ctx context.Context, exe string, r watchNameReview) {
 			}
 		}
 	}
+	return ctx.Err()
 }
 
 func watchRenameTitleMatches(tool, live, expected, target string) bool {

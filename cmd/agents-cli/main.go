@@ -32,6 +32,13 @@ var (
 )
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "_rename-after-turn" {
+		if err := finishSelfRename(os.Args[2]); err != nil {
+			emitError(err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 3 && os.Args[1] == "_park-move" {
 		if err := watchParkMoveHelper(os.Args[2]); err != nil {
 			fmt.Fprint(os.Stderr, err)
@@ -138,6 +145,8 @@ func run(args []string) error {
 		return cmdWait(args[1:])
 	case "name":
 		return cmdName(args[1:])
+	case "rename":
+		return cmdRename(args[1:])
 	case "adopt":
 		return cmdAdopt(args[1:])
 	case "stop":
@@ -190,6 +199,7 @@ COMMANDS
   key   <ref> enter|escape|ctrl-c|ctrl-u|tab|up|down|backspace
   wait  <ref> [--idle-for 10s] [--timeout 10m] [--match REGEX]
   name  <ref> "label"                       label a session (persists by pid + start time)
+  rename self "name"                        request a rename when this session is ready
   adopt <pid> --tool T [--name L]           register a session the scan cannot classify
   stop  <ref> --confirm <pid>               kill the session's process tree (logged)
   stops [--since 7d] [--scrub]              read log, or remove legacy private fields/old records
