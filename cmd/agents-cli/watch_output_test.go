@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -11,7 +12,7 @@ import (
 )
 
 func TestWatchBlockedDiskLeavesTrackerAndPanelResponsive(t *testing.T) {
-	for _, stage := range []string{"status", "settings", "events"} {
+	for _, stage := range []string{"status", "settings", "events", "clicks"} {
 		t.Run(stage, func(t *testing.T) {
 			a := &watchApp{tracker: newWatchTracker(0), output: &watchOutput{}, dir: t.TempDir()}
 			sample := watchSample{Session: Session{PID: 1, State: "idle"}, HWND: 1}
@@ -19,6 +20,7 @@ func TestWatchBlockedDiskLeavesTrackerAndPanelResponsive(t *testing.T) {
 			a.save()
 			a.persistSettings(watchSettings{})
 			a.queueEvent("stopped", sample, nil)
+			a.queueClickRecord(watchClickRecord{Outcome: "fixture"})
 			entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			block := func(which string) {
 				if stage == which {
@@ -28,7 +30,7 @@ func TestWatchBlockedDiskLeavesTrackerAndPanelResponsive(t *testing.T) {
 			}
 			go func() {
 				defer close(done)
-				a.output.flush(func([]byte) { block("status") }, func(watchSettings) { block("settings") }, func([][]byte) { block("events") })
+				a.output.flush(func([]byte) { block("status") }, func(watchSettings) { block("settings") }, func([][]byte) { block("events") }, func([][]byte) { block("clicks") })
 			}()
 			defer func() { close(release); <-done }()
 			select {
@@ -46,6 +48,7 @@ func TestWatchBlockedDiskLeavesTrackerAndPanelResponsive(t *testing.T) {
 					a.queueEvent("stopped", sample, nil)
 					a.mu.Unlock()
 					a.persistSettings(watchSettings{SuggestSessionNames: i%2 == 0})
+					a.queueClickRecord(watchClickRecord{Outcome: "busy"})
 				}
 				var bar watchTaskbarController
 				a.panelSignals("", &bar, func(uintptr, bool) {}, func(uintptr, uint32) bool { return true })
@@ -59,6 +62,7 @@ func TestWatchBlockedDiskLeavesTrackerAndPanelResponsive(t *testing.T) {
 			a.output.mu.Lock()
 			pending := append([]byte(nil), a.output.status...)
 			events := len(a.output.events)
+			clicks := len(a.output.clicks)
 			settings := a.output.settings
 			a.output.mu.Unlock()
 			var receipt watchReceipt
@@ -68,7 +72,7 @@ func TestWatchBlockedDiskLeavesTrackerAndPanelResponsive(t *testing.T) {
 			if len(receipt.Sessions) != 1 || receipt.Sessions[0].Sample.State != "busy" {
 				t.Fatalf("latest state not queued: %+v", receipt.Sessions)
 			}
-			if events != 64 || settings == nil || settings.SuggestSessionNames || a.currentSettings().SuggestSessionNames {
+			if events != 64 || clicks != 64 || settings == nil || settings.SuggestSessionNames || a.currentSettings().SuggestSessionNames {
 				t.Fatal("output queue not bounded/latest or setting change delayed")
 			}
 		})
@@ -83,14 +87,20 @@ func TestWatchOutputWritesReceiptsSettingsAndEvents(t *testing.T) {
 	a.persistSettings(watchSettings{SuggestSessionNames: true, FirstRowShortcut: "Ctrl+Win+Z"})
 	a.save()
 	a.queueEvent("stopped", watchSample{Session: Session{PID: 123, Title: "Fixture"}}, nil)
+	a.queueClickRecord(watchClickRecord{Outcome: "fixture-click", PID: 123})
 	until := time.Now().Add(2 * time.Second)
 	for time.Now().Before(until) {
 		b, err := os.ReadFile(filepath.Join(a.dir, "status.json"))
 		events, _ := os.ReadFile(filepath.Join(a.dir, "events.jsonl"))
-		if err == nil && json.Valid(b) && len(events) > 0 && loadWatchSettings(a.dir).SuggestSessionNames {
+		clicks, _ := os.ReadFile(filepath.Join(a.dir, "clicks.jsonl"))
+		if err == nil && json.Valid(b) && len(events) > 0 && len(clicks) > 0 && loadWatchSettings(a.dir).SuggestSessionNames {
 			var receipt watchReceipt
 			if err = json.Unmarshal(b, &receipt); err != nil || receipt.Started != "fixture" {
 				t.Fatal("receipt identity lost")
+			}
+			var record watchClickRecord
+			if err = json.Unmarshal(bytes.TrimSpace(clicks), &record); err != nil || record.Outcome != "fixture-click" {
+				t.Fatal("queued click not persisted by the background writer")
 			}
 			return
 		}

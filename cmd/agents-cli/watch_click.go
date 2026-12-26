@@ -291,7 +291,7 @@ type watchClickRecord struct {
 
 func (a *watchApp) logClick(p watchPanelPress, releaseY int, state watchTargetState, outcome string, attempted, succeeded bool) {
 	foreground, _, _ := watchUser.NewProc("GetForegroundWindow").Call()
-	_ = watchAppendClick(a.dir, watchClickRecord{
+	a.queueClickRecord(watchClickRecord{
 		Trigger: p.Trigger,
 		Time:    time.Now(), PressTime: p.Time,
 		Y: p.Y, ReleaseY: releaseY, ScreenY: p.Screen.Y, RowIndex: p.RowIndex,
@@ -310,7 +310,9 @@ func (a *watchApp) logClick(p watchPanelPress, releaseY int, state watchTargetSt
 
 const watchClickLogLimit = 256 * 1024
 
-func watchAppendClick(dir string, record watchClickRecord) error {
+// marshalClickRecord bounds and encodes one click record. Pure CPU: safe on any
+// thread, including the panel thread.
+func marshalClickRecord(record watchClickRecord) ([]byte, error) {
 	bound := func(s string) string {
 		r := []rune(s)
 		if len(r) > 512 {
@@ -321,9 +323,15 @@ func watchAppendClick(dir string, record watchClickRecord) error {
 	record.Label, record.WindowTitle, record.SampleTitle, record.ForegroundTitle = bound(record.Label), bound(record.WindowTitle), bound(record.SampleTitle), bound(record.ForegroundTitle)
 	b, err := json.Marshal(record)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	b = append(b, '\n')
+	return append(b, '\n'), nil
+}
+
+// appendClickLine appends one encoded record to clicks.jsonl, rotating the log
+// at the size bound. Filesystem I/O: only ever called from the background
+// output writer, never from the panel thread.
+func appendClickLine(dir string, b []byte) error {
 	path := filepath.Join(dir, "clicks.jsonl")
 	if info, err := os.Stat(path); err == nil && info.Size()+int64(len(b)) > watchClickLogLimit {
 		previous := filepath.Join(dir, "clicks.previous.jsonl")
@@ -339,4 +347,27 @@ func watchAppendClick(dir string, record watchClickRecord) error {
 	defer f.Close()
 	_, err = f.Write(b)
 	return err
+}
+
+func watchAppendClick(dir string, record watchClickRecord) error {
+	b, err := marshalClickRecord(record)
+	if err != nil {
+		return err
+	}
+	return appendClickLine(dir, b)
+}
+
+// queueClickRecord records a click without filesystem I/O on the caller's
+// thread: the background output writer appends it to clicks.jsonl on its next
+// flush. A blocked disk must never stall the panel thread mid-drag.
+// Without an output writer (tests, early startup) it falls back to the
+// synchronous append so the record is not lost.
+func (a *watchApp) queueClickRecord(record watchClickRecord) {
+	if a.output == nil {
+		_ = watchAppendClick(a.dir, record)
+		return
+	}
+	if b, err := marshalClickRecord(record); err == nil {
+		a.output.queueClick(b)
+	}
 }
