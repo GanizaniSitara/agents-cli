@@ -132,7 +132,7 @@ func TestSubmissionVerifier(t *testing.T) {
 	v1 := submissionVerifier{
 		peek: func(pid uint32, above int) (*peekResult, error) {
 			peekCalls++
-			return &peekResult{Lines: []string{"Working (1s • esc to interrupt)"}}, nil
+			return &peekResult{Lines: []string{"Working (1s • esc to interrupt)", "›"}}, nil
 		},
 		key: func(pid uint32, tool, key string) error {
 			keyCalls++
@@ -160,7 +160,7 @@ func TestSubmissionVerifier(t *testing.T) {
 			if keyCalls == 0 {
 				return &peekResult{Lines: []string{"› [Pasted Content 1500 chars]"}}, nil
 			}
-			return &peekResult{Lines: []string{"Working (0s • esc to interrupt)"}}, nil
+			return &peekResult{Lines: []string{"Working (0s • esc to interrupt)", "›"}}, nil
 		},
 		key: func(pid uint32, tool, key string) error {
 			keyCalls++
@@ -225,7 +225,26 @@ func TestSubmissionVerifier(t *testing.T) {
 		sleep: func(d time.Duration) { now = now.Add(d) },
 		now:   func() time.Time { return now },
 	}
-	if !vExit.verify(s, "exit") {
-		t.Error("exited process should report submitted")
+	if vExit.verify(s, "exit") {
+		t.Error("Codex exit without observing an empty composer cannot confirm submission")
+	}
+}
+
+func TestBusyCodexRequiresClearComposer(t *testing.T) {
+	for _, tc := range []struct {
+		lines []string
+		want  bool
+	}{
+		{[]string{"Working (1s • esc to interrupt)"}, false},
+		{[]string{"Working (1s • esc to interrupt)", "› first line", "  continued", "tab to queue message"}, false},
+		{[]string{"Working (1s • esc to interrupt)", "›", "tab to queue message"}, true},
+	} {
+		cursor := 2
+		if tc.want {
+			cursor = 1
+		}
+		if got := isSubmitted("codex", "first line continued", tc.lines, cursor); got != tc.want {
+			t.Errorf("screen %q: submitted=%v, want %v", tc.lines, got, tc.want)
+		}
 	}
 }
