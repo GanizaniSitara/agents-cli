@@ -118,7 +118,6 @@ func watchPanel(a *watchApp) error {
 		defer panelThemeDLL.NewProc("BufferedPaintUnInit").Call()
 	}
 	defer watchCancelPulse()
-	defer a.flashes.update(nil, "", watchFlash)
 	defer a.foregroundLift.release(watchLiftIdentity, watchSetLift)
 	instance, _, _ := k32.NewProc("GetModuleHandleW").Call(0)
 	name := windows.StringToUTF16Ptr("AgentsCLIWatchPanel")
@@ -131,10 +130,7 @@ func watchPanel(a *watchApp) error {
 	go func() { autostartResults <- watchAutostartQuery(a.dir, "status") }()
 	monitors := watchMonitors()
 	desktops := a.desktopList()
-	taskbar, releaseTaskbar := openWatchTaskbar()
-	defer releaseTaskbar()
-	taskbarSignals := watchTaskbarController{}
-	defer taskbarSignals.update(nil, "", taskbar.set)
+	shellUpdates := make(chan watchShellUpdate, 1)
 	stoppedCount := 0
 	unknownCount := 0
 	lastCount := -1
@@ -280,8 +276,8 @@ func watchPanel(a *watchApp) error {
 	var attentionCycle watchAttentionCycle
 	dragging := false
 	popupOpen := false
-	var dragOffset watchPoint
-	var lastDragCursor watchPoint
+	var dragStart watchPoint
+	var prevDragForeground uintptr
 	capacity := 1
 	currentDesktop := a.currentDesktop()
 	foregroundTarget := func() (watchEntry, bool) {
@@ -342,30 +338,55 @@ func watchPanel(a *watchApp) error {
 		lastRender = ""
 		resize()
 	}
+	restoreDragFocus := func() {
+		fg := prevDragForeground
+		prevDragForeground = 0
+		if fg == 0 || fg == hwnd {
+			return
+		}
+		exists, _, _ := watchUser.NewProc("IsWindow").Call(fg)
+		if exists == 0 {
+			return
+		}
+		cur, _, _ := watchUser.NewProc("GetForegroundWindow").Call()
+		if cur == hwnd {
+			watchUser.NewProc("SetForegroundWindow").Call(fg)
+		}
+	}
 	finishDrag := func() {
 		if !dragging {
 			return
 		}
 		dragging = false
-		watchUser.NewProc("KillTimer").Call(hwnd, 2)
-		watchUser.NewProc("ReleaseCapture").Call()
 		var rect watchRect
 		watchUser.NewProc("GetWindowRect").Call(hwnd, uintptr(unsafe.Pointer(&rect)))
+		if settings.Position != nil && rect.Left == dragStart.X && rect.Top == dragStart.Y {
+			return
+		}
+		oldMonitor := settings.Monitor
+		monitors = watchMonitors()
 		settings.Position = &watchPoint{rect.Left, rect.Top}
 		settings.Monitor = watchPositionMonitor(monitors, settings).Device
 		a.persistSettings(settings)
-		resize()
+		area := watchPositionMonitor(monitors, settings).Work
+		clamped := watchPanelPosition(area, 360, rect.Bottom-rect.Top, settings.Position)
+		if clamped.X != rect.Left || clamped.Y != rect.Top || settings.Monitor != oldMonitor {
+			resize()
+		}
 	}
-	moveDrag := func() {
-		var cursor watchPoint
-		ok, _, _ := watchUser.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&cursor)))
-		if ok == 0 || cursor == lastDragCursor {
-			return
+	beginNativeDrag := func(lp uintptr) uintptr {
+		if fg, _, _ := watchUser.NewProc("GetForegroundWindow").Call(); fg != 0 && fg != hwnd {
+			prevDragForeground = fg
 		}
-		ok, _, _ = watchUser.NewProc("SetWindowPos").Call(hwnd, 0, uintptr(cursor.X-dragOffset.X), uintptr(cursor.Y-dragOffset.Y), 0, 0, 0x1|0x4|0x10)
-		if ok != 0 {
-			lastDragCursor = cursor
-		}
+		var rect watchRect
+		watchUser.NewProc("GetWindowRect").Call(hwnd, uintptr(unsafe.Pointer(&rect)))
+		dragStart = watchPoint{rect.Left, rect.Top}
+		dragging = true
+		a.ui.step("idle")
+		r, _, _ := watchUser.NewProc("DefWindowProcW").Call(hwnd, 0xA1, 2, lp)
+		finishDrag()
+		restoreDragFocus()
+		return r
 	}
 	brush, _, _ := watchGDI.NewProc("CreateSolidBrush").Call(theme.colour(theme.Background))
 	defer watchGDI.NewProc("DeleteObject").Call(brush)
@@ -616,24 +637,33 @@ func watchPanel(a *watchApp) error {
 			monitors = watchMonitors()
 			resize()
 			return 0
+		case 0x84: // WM_NCHITTEST: let Windows handle native caption dragging
+			pt := watchPoint{int32(int16(lp)), int32(int16(lp >> 16))}
+			watchUser.NewProc("ScreenToClient").Call(window, uintptr(unsafe.Pointer(&pt)))
+			if watchHeaderDragArea(int(pt.X), int(pt.Y)) {
+				return 2 // HTCAPTION
+			}
+			return 1 // HTCLIENT
+		case 0xA1: // WM_NCLBUTTONDOWN: native modal move loop on caption, then restore prior focus
+			if wp == 2 {
+				return beginNativeDrag(lp)
+			}
+		case 0xA3, 0xA4, 0xA5: // Never maximize on caption double-click or open a system menu
+			return 0
+		case 0x231: // WM_ENTERSIZEMOVE
+			dragging = true
+			a.ui.step("idle")
+			return 0
+		case 0x232: // WM_EXITSIZEMOVE
+			finishDrag()
+			restoreDragFocus()
+			return 0
 		case 0x21:
 			return 3 // WM_MOUSEACTIVATE: deliver click, never focus panel
 		case 0x113: // WM_TIMER
 			// TrackPopupMenu pumps this same window's messages. Keep refreshes
 			// from moving its owner or changing the row beneath an open menu.
 			if popupOpen {
-				return 0
-			}
-			// Keep the drag timer independent of foreground checks and panel refresh.
-			if wp == 2 {
-				if dragging {
-					buttons, _, _ := watchUser.NewProc("GetAsyncKeyState").Call(1)
-					if buttons&0x8000 == 0 {
-						finishDrag()
-					} else {
-						moveDrag()
-					}
-				}
 				return 0
 			}
 			if dragging && wp == 1 {
@@ -746,7 +776,7 @@ func watchPanel(a *watchApp) error {
 			}
 			newDesktop := a.currentDesktop()
 			desktops = a.desktopList()
-			allRows := a.panelSignals(newDesktop, &taskbarSignals, watchFlash, taskbar.set)
+			allRows, flashes, taskbarStates := a.snapshotPanelSignals(newDesktop)
 			a.ui.step("timer.layout")
 			rows, summaries = watchPanelLayout(allRows, newDesktop, desktops, settings.includedDesktops())
 			foreground, _, _ := watchUser.NewProc("GetForegroundWindow").Call()
@@ -763,10 +793,16 @@ func watchPanel(a *watchApp) error {
 			}
 			// Hide persists across refreshes. The tray Show action restores the panel.
 			currentDesktop = newDesktop
-			if stoppedCount != lastCount {
-				tray.update(stoppedCount, 1)
+			updateTray := stoppedCount != lastCount
+			if updateTray {
 				lastCount = stoppedCount
 			}
+			watchQueueShellUpdate(shellUpdates, watchShellUpdate{
+				flashes:      flashes,
+				taskbar:      taskbarStates,
+				stoppedCount: stoppedCount,
+				updateTray:   updateTray,
+			})
 			if offset >= len(rows) {
 				offset = 0
 			}
@@ -875,16 +911,6 @@ func watchPanel(a *watchApp) error {
 			}
 			return 0
 		case 0x201: // WM_LBUTTONDOWN: select the last fully painted target
-			x, y := int32(int16(lp)), int32(int16(lp>>16))
-			if x >= 0 && x < 96 && y >= 0 && y < 34 {
-				dragging = true
-				dragOffset = watchPoint{x, y}
-				lastDragCursor = dragOffset
-				watchUser.NewProc("ClientToScreen").Call(window, uintptr(unsafe.Pointer(&lastDragCursor)))
-				watchUser.NewProc("SetCapture").Call(window)
-				watchUser.NewProc("SetTimer").Call(window, 2, 16, 0)
-				return 0
-			}
 			pressed = painted.hit(int(int16(lp)), int(int16(lp>>16)))
 			if pressed.Active {
 				pressed.Time = time.Now()
@@ -893,13 +919,21 @@ func watchPanel(a *watchApp) error {
 				watchUser.NewProc("SetCapture").Call(window)
 			}
 			return 0
-		case 0x200: // WM_MOUSEMOVE: header drag, without activating the window
-			if dragging && wp&1 != 0 {
-				moveDrag()
+		case 0x200: // WM_MOUSEMOVE: promote header button drags into native window move
+			if pressed.Active && pressed.Kind == "header" && wp&1 != 0 {
+				var cursor watchPoint
+				if ok, _, _ := watchUser.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&cursor))); ok != 0 {
+					dx, dy := cursor.X-pressed.Screen.X, cursor.Y-pressed.Screen.Y
+					if dx > 4 || dx < -4 || dy > 4 || dy < -4 {
+						pressed.Active = false
+						watchUser.NewProc("ReleaseCapture").Call()
+						screenLP := (uintptr(uint16(cursor.Y)) << 16) | uintptr(uint16(cursor.X))
+						beginNativeDrag(screenLP)
+					}
+				}
 			}
 			return 0
 		case 0x215, 0x1f: // capture lost / cancel mode: never activate
-			finishDrag()
 			if pressed.Active {
 				p := pressed
 				pressed.Active = false
@@ -911,10 +945,6 @@ func watchPanel(a *watchApp) error {
 			}
 			return 0
 		case 0x202: // WM_LBUTTONUP: use the saved press, never re-hit-test
-			if dragging {
-				finishDrag()
-				return 0
-			}
 			p := pressed
 			pressed.Active = false
 			watchUser.NewProc("ReleaseCapture").Call()
@@ -1323,6 +1353,19 @@ func watchPanel(a *watchApp) error {
 		return fmt.Errorf("cannot create watcher tray icon")
 	}
 	defer tray.update(0, 2)
+	shellCtx, cancelShell := context.WithCancel(context.Background())
+	shellDone := make(chan struct{})
+	go func() {
+		defer close(shellDone)
+		runWatchShellWorker(shellCtx, shellUpdates, tray)
+	}()
+	defer func() {
+		cancelShell()
+		select {
+		case <-shellDone:
+		case <-time.After(500 * time.Millisecond):
+		}
+	}()
 	resize()
 	watchUser.NewProc("SetTimer").Call(hwnd, 1, 1000, 0)
 	var msg watchMessage

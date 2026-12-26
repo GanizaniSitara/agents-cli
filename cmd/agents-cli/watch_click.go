@@ -56,6 +56,30 @@ func watchPanelHeight(visibleRows, summaryCount, rowHeight int, hasNotice bool) 
 	return h
 }
 
+// watchHeaderDragArea reports whether a client-coordinate point in the 360x34
+// panel header should hit HTCAPTION for native Windows window dragging instead
+// of one of the four header action buttons.
+func watchHeaderDragArea(x, y int) bool {
+	if x < 0 || x >= 360 || y < 0 || y >= 34 {
+		return false
+	}
+	if y < 4 || y >= 30 {
+		return true
+	}
+	switch {
+	case x >= 96 && x < 168: // Recents
+		return false
+	case x >= 168 && x < 236: // Shelf + count badge
+		return false
+	case x >= 245 && x < 316: // Settings
+		return false
+	case x >= 316 && x < 358: // Hide
+		return false
+	default:
+		return true
+	}
+}
+
 func watchActionNotice(outcome string) string {
 	switch outcome {
 	case "", "activation-requested", "terminal-selected":
