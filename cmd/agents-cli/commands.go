@@ -226,11 +226,15 @@ func deliverInject(audit *sendAudit, s *Session, text string, enter, force bool)
 	if err := audit.dispatch("inject"); err != nil {
 		return err
 	}
-	if err := send(s.PID, text, enter); err != nil {
+	_, composerVisible := screenComposer(s.Tool, screen.Lines)
+	verifyDraft := s.Tool == "codex" && enter && composerVisible
+	if err := send(s.PID, text, enter && !verifyDraft); err != nil {
 		return err
 	}
 	submitted := false
-	if enter {
+	if verifyDraft {
+		submitted = defaultVerifier.submitCodexDraft(s, text)
+	} else if enter && s.Tool != "codex" {
 		submitted = defaultVerifier.verify(s, text)
 	}
 	audit.sent(s, "inject", enter, submitted)
@@ -417,9 +421,13 @@ func (v submissionVerifier) waitFor(s *Session, text string, timeout time.Durati
 }
 
 func (v submissionVerifier) verify(s *Session, text string) bool {
+	return v.verifyWithin(s, text, 1200*time.Millisecond)
+}
+
+func (v submissionVerifier) verifyWithin(s *Session, text string, timeout time.Duration) bool {
 	// An explicit send includes bounded delivery verification. Mute continues
 	// to suppress background discovery and tail/wait; it is never changed here.
-	if v.waitFor(s, text, 1200*time.Millisecond) {
+	if v.waitFor(s, text, timeout) {
 		return true
 	}
 	// Re-read immediately before retrying so a dialog or failed screen read
@@ -429,11 +437,10 @@ func (v submissionVerifier) verify(s *Session, text string) bool {
 		return false
 	}
 	if s.Tool == "codex" {
-		composer, ok := screenComposer(s.Tool, r.Lines)
-		if !ok || composer.draft == "" {
-			return false
+		if isSubmitted(s.Tool, text, r.Lines, peekCursorRow(r)...) {
+			return true
 		}
-		if strings.Join(strings.Fields(composer.draft), " ") != strings.Join(strings.Fields(text), " ") && !pastedContentRe.MatchString(composer.draft) {
+		if !codexDraftMatches(text, r.Lines) {
 			return false
 		}
 	} else if !hasUnsubmittedInput(text, r.Lines, peekCursorRow(r)...) {
@@ -442,7 +449,53 @@ func (v submissionVerifier) verify(s *Session, text string) bool {
 	if err := v.key(s.PID, s.Tool, "enter"); err != nil {
 		return false
 	}
-	return v.waitFor(s, text, 1200*time.Millisecond)
+	return v.waitFor(s, text, timeout)
+}
+
+func codexDraftMatches(text string, lines []string) bool {
+	composer, ok := screenComposer("codex", lines)
+	if !ok || composer.draft == "" {
+		return false
+	}
+	// Codex wraps long paths mid-word and drops injected line feeds, so only
+	// the non-space characters are comparable.
+	return strings.Join(strings.Fields(composer.draft), "") == strings.Join(strings.Fields(text), "") ||
+		pastedContentRe.MatchString(composer.draft)
+}
+
+func (v submissionVerifier) submitCodexDraft(s *Session, text string) bool {
+	// The initial empty frame can outlive injection while Codex is busy.
+	// Observe the draft before Enter so that frame cannot confirm delivery.
+	// Painting takes seconds on a loaded machine.
+	start := v.now()
+	deadline := start.Add(10 * time.Second)
+	last := ""
+	for {
+		r, err := v.peek(s.PID, 0)
+		if err != nil || guessState(s.Tool, r.Lines) == "prompt" {
+			return false
+		}
+		if codexDraftMatches(text, r.Lines) {
+			// A paste pill appears before the rest of the paste, and Enter
+			// inside the burst becomes a newline. Wait until it settles.
+			composer, _ := screenComposer("codex", r.Lines)
+			if !pastedContentRe.MatchString(composer.draft) || composer.draft == last {
+				break
+			}
+			last = composer.draft
+		}
+		if !v.now().Before(deadline) {
+			return false
+		}
+		v.sleep(150 * time.Millisecond)
+	}
+	painted := v.now().Sub(start)
+	if err := v.key(s.PID, s.Tool, "enter"); err != nil {
+		return false
+	}
+	// The cleared composer paints as slowly as the draft did.
+	timeout := min(max(1200*time.Millisecond, 2*painted), 5*time.Second)
+	return v.verifyWithin(s, text, timeout)
 }
 
 func screenTail(lines []string, count int) []string {
