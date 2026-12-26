@@ -138,6 +138,8 @@ func run(args []string) error {
 		return cmdWait(args[1:])
 	case "name":
 		return cmdName(args[1:])
+	case "rename":
+		return cmdRename(args[1:])
 	case "adopt":
 		return cmdAdopt(args[1:])
 	case "stop":
@@ -190,6 +192,8 @@ COMMANDS
   key   <ref> enter|escape|ctrl-c|ctrl-u|tab|up|down|backspace
   wait  <ref> [--idle-for 10s] [--timeout 10m] [--match REGEX]
   name  <ref> "label"                       label a session (persists by pid + start time)
+  rename <ref> "name"                       rename the native session, window and watcher row
+  rename self "name"                        request a rename when this session is ready
   adopt <pid> --tool T [--name L]           register a session the scan cannot classify
   stop  <ref> --confirm <pid>               kill the session's process tree (logged)
   stops [--since 7d] [--scrub]              read log, or remove legacy private fields/old records
