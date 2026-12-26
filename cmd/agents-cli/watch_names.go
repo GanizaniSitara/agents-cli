@@ -11,8 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"sync"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unsafe"
@@ -24,6 +24,47 @@ type watchNameRecord struct {
 	Name       string `json:"name,omitempty"`
 	Dismissed  bool   `json:"dismissed,omitempty"`
 	Suggestion string `json:"suggestion,omitempty"`
+}
+
+// A new cmd host starts with its launch command as the caption, even when
+// Claude has restored the named conversation. The reader is already attached
+// to this console. Read the current composer rather than reusing a PID label.
+func watchRestoreClaudeCaption(title string, lines []string) string {
+	if !watchClaudeLaunchCaption(title) {
+		return title
+	}
+	name := claudeBorderSessionName(lines)
+	if !watchValidName(name) || watchTerminalConsoleTitle() != title {
+		return title
+	}
+	ptr, err := windows.UTF16PtrFromString(name)
+	if err == nil {
+		if ok, _, _ := k32.NewProc("SetConsoleTitleW").Call(uintptr(unsafe.Pointer(ptr))); ok != 0 {
+			return watchTerminalConsoleTitle()
+		}
+	}
+	return title
+}
+
+func watchClaudeLaunchCaption(title string) bool {
+	t := strings.ToLower(strings.TrimSpace(title))
+	t = strings.TrimPrefix(t, "administrator: ")
+	if filepath.IsAbs(strings.Trim(t, "\"")) && strings.HasSuffix(strings.Trim(t, "\""), `\claude.exe`) {
+		return true
+	}
+	host, command, found := strings.Cut(t, " - ")
+	if !found || (filepath.Base(host) != "cmd.exe" && host != "command prompt") {
+		return false
+	}
+	args, err := windows.DecomposeCommandLine(strings.TrimSpace(command))
+	if err != nil || len(args) == 0 {
+		return false
+	}
+	switch filepath.Base(args[0]) {
+	case "claude", "claude.exe", "claude.cmd":
+		return true
+	}
+	return false
 }
 
 func watchApplyNameRecord(s *watchSample, names map[string]watchNameRecord, enabled bool) {
@@ -220,6 +261,7 @@ func watchShortName(name string) string {
 }
 
 type watchNameReview struct {
+	FromSelf      bool
 	Conversation  string
 	RenameSession bool
 	Dir           string
@@ -268,7 +310,7 @@ func watchReviewName(ctx context.Context, dir string, s watchSample) {
 	}
 }
 
-func watchFinishRename(ctx context.Context, exe string, r watchNameReview) {
+func watchFinishRename(ctx context.Context, exe string, r watchNameReview) error {
 	input, _ := json.Marshal(r)
 	for ctx.Err() == nil {
 		attempt, cancel := context.WithTimeout(ctx, 25*time.Second)
@@ -283,16 +325,16 @@ func watchFinishRename(ctx context.Context, exe string, r watchNameReview) {
 			if err = watchSaveName(r.Dir, r.Sample, watchNameRecord{Name: r.Name}); err != nil {
 				watchRuntimeEvent(r.Dir, "name-save-failed", err.Error(), 0)
 			}
-			return
+			return err
 		}
 		if err.Error() != watchRenameBusy && err.Error() != watchRenameDraft {
 			watchRuntimeEvent(r.Dir, "name-apply-failed", err.Error(), 0)
-			return
+			return err
 		}
 		for {
 			select {
 			case <-ctx.Done():
-				return
+				return ctx.Err()
 			case <-time.After(3 * time.Second):
 			}
 			if !watchRenameStillBusy(r) {
@@ -300,6 +342,7 @@ func watchFinishRename(ctx context.Context, exe string, r watchNameReview) {
 			}
 		}
 	}
+	return ctx.Err()
 }
 
 func watchRenameTitleMatches(tool, live, expected, target string) bool {

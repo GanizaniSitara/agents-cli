@@ -9,6 +9,20 @@ import (
 	"testing"
 )
 
+func TestClaudeLaunchCaption(t *testing.T) {
+	for title, want := range map[string]bool{
+		`C:\nvm4w\nodejs\claude.exe`:                            true,
+		`C:\Windows\system32\cmd.exe - claude --resume example`: true,
+		`Command Prompt - "C:\Program Files\Claude\claude.exe"`: true,
+		"Release review": false,
+		`C:\Windows\system32\cmd.exe - git status`: false,
+	} {
+		if got := watchClaudeLaunchCaption(title); got != want {
+			t.Errorf("%q: got %t, want %t", title, got, want)
+		}
+	}
+}
+
 func TestWatchHarnessRenameConfirmation(t *testing.T) {
 	for _, tool := range []string{"agy", "claude", "copilot"} {
 		for _, tc := range []struct {
@@ -201,7 +215,10 @@ func TestWatchHarnessRenameCapability(t *testing.T) {
 			t.Fatal(tool)
 		}
 	}
-	for _, tool := range []string{"vibe", "qwen", "other", ""} {
+	if !watchHarnessRenameSupported("vibe") || !watchHarnessRenameConfirmed("vibe", "Probe", []string{`✓ Session renamed to "Probe".`}) {
+		t.Fatal("Vibe native rename confirmation missing")
+	}
+	for _, tool := range []string{"qwen", "other", ""} {
 		if watchHarnessRenameSupported(tool) {
 			t.Fatal("unverified harness", tool)
 		}

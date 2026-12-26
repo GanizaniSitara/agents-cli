@@ -15,8 +15,10 @@ import (
 )
 
 type watchSessionAction struct {
-	Action string      `json:"action"`
-	Sample watchSample `json:"sample"`
+	Name         string      `json:"name,omitempty"`
+	Conversation string      `json:"conversation,omitempty"`
+	Action       string      `json:"action"`
+	Sample       watchSample `json:"sample"`
 }
 
 type watchCopyData struct {
@@ -58,6 +60,14 @@ func watchResolveSelf(rows []watchEntry, root uint32, thread string, command fun
 }
 
 func watchActionTarget(dir, ref string) (watchReceipt, watchSample, error) {
+	receipt, sample, err := watchLookupActionTarget(dir, ref)
+	if err == nil {
+		err = shelfSource(sample)
+	}
+	return receipt, sample, err
+}
+
+func watchLookupActionTarget(dir, ref string) (watchReceipt, watchSample, error) {
 	var receipt watchReceipt
 	b, err := os.ReadFile(dir + string(os.PathSeparator) + "status.json")
 	if err != nil {
@@ -95,14 +105,11 @@ func watchActionTarget(dir, ref string) (watchReceipt, watchSample, error) {
 			}
 		}
 	}
-	if err = shelfSource(sample); err != nil {
-		return receipt, sample, err
-	}
 	return receipt, sample, nil
 }
 
 func (a *watchApp) applySessionAction(action watchSessionAction) bool {
-	if action.Action != "park" && action.Action != "unpark" {
+	if action.Action != "park" && action.Action != "unpark" && action.Action != "rename" {
 		return false
 	}
 	a.mu.Lock()
@@ -110,6 +117,9 @@ func (a *watchApp) applySessionAction(action watchSessionAction) bool {
 	entry := a.tracker.entries[action.Sample.PID]
 	if entry == nil || !watchSameClickSession(action.Sample, entry.Sample) || action.Sample.NamingAgentStarted != entry.Sample.NamingAgentStarted || action.Sample.WindowStarted != entry.Sample.WindowStarted {
 		return false
+	}
+	if action.Action == "rename" {
+		return a.queueSelfRename(entry.Sample, action)
 	}
 	park := action.Action == "park"
 	if entry.Parked != park && a.toggleRowPark(action.Sample) != nil {
@@ -169,11 +179,26 @@ func cmdSessionAction(action string, args []string) error {
 		emit(out)
 		return nil
 	}
-	window := watchShelfOwner()
-	if window == 0 || watchWindowPID(window) != receipt.PID {
-		return errors.New("Matching watcher panel is unavailable")
+	if err := deliverSessionAction(receipt.PID, watchSessionAction{Action: action, Sample: sample}); err != nil {
+		return err
 	}
-	b, _ := json.Marshal(watchSessionAction{Action: action, Sample: sample})
+	emit(map[string]any{"action": action, "pid": sample.PID, "parked": action == "park"})
+	return nil
+}
+
+func deliverSessionAction(watcherPID uint32, action watchSessionAction) error {
+	var window uintptr
+	class := windows.StringToUTF16Ptr("AgentsCLIWatchPanel")
+	for {
+		window, _, _ = watchUser.NewProc("FindWindowExW").Call(0, window, uintptr(unsafe.Pointer(class)), 0)
+		if window == 0 {
+			return errors.New("Matching watcher panel is unavailable")
+		}
+		if watchWindowPID(window) == watcherPID {
+			break
+		}
+	}
+	b, _ := json.Marshal(action)
 	data := watchCopyData{Tag: watchSessionActionTag, Size: uint32(len(b)), Data: uintptr(unsafe.Pointer(&b[0]))}
 	var result uintptr
 	ok, _, _ := watchUser.NewProc("SendMessageTimeoutW").Call(window, 0x4a, 0, uintptr(unsafe.Pointer(&data)), 0x2|0x20, 2000, uintptr(unsafe.Pointer(&result)))
@@ -181,7 +206,6 @@ func cmdSessionAction(action string, args []string) error {
 	if ok == 0 || result != 1 {
 		return errors.New("Watcher did not confirm the action; inspect its row before retrying")
 	}
-	emit(map[string]any{"action": action, "pid": sample.PID, "parked": action == "park"})
 	return nil
 }
 
