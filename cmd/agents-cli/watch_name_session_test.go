@@ -201,7 +201,10 @@ func TestWatchHarnessRenameCapability(t *testing.T) {
 			t.Fatal(tool)
 		}
 	}
-	for _, tool := range []string{"vibe", "qwen", "other", ""} {
+	if !watchHarnessRenameSupported("vibe") || !watchHarnessRenameConfirmed("vibe", "Probe", []string{`✓ Session renamed to "Probe".`}) {
+		t.Fatal("Vibe native rename confirmation missing")
+	}
+	for _, tool := range []string{"qwen", "other", ""} {
 		if watchHarnessRenameSupported(tool) {
 			t.Fatal("unverified harness", tool)
 		}

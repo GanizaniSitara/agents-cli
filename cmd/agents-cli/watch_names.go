@@ -11,8 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"sync"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unsafe"
@@ -220,6 +220,7 @@ func watchShortName(name string) string {
 }
 
 type watchNameReview struct {
+	FromSelf      bool
 	Conversation  string
 	RenameSession bool
 	Dir           string

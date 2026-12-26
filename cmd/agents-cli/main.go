@@ -32,13 +32,6 @@ var (
 )
 
 func main() {
-	if len(os.Args) == 3 && os.Args[1] == "_rename-after-turn" {
-		if err := finishSelfRename(os.Args[2]); err != nil {
-			emitError(err)
-			os.Exit(1)
-		}
-		return
-	}
 	if len(os.Args) == 3 && os.Args[1] == "_park-move" {
 		if err := watchParkMoveHelper(os.Args[2]); err != nil {
 			fmt.Fprint(os.Stderr, err)

@@ -2,59 +2,55 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"time"
 )
 
 func cmdRename(args []string) error {
-	if len(args) != 2 || args[0] != "self" || !watchValidName(args[1]) {
+	p, err := parseArgs(args)
+	if err != nil {
+		return err
+	}
+	if len(p.pos) != 2 || p.pos[0] != "self" || !watchValidName(p.pos[1]) {
 		return errors.New("usage: agents-cli rename self \"name\" (1–80 characters without paths or control characters)")
 	}
-	dir, err := watchDirectory(parsed{})
+	dir, err := watchDirectory(p)
 	if err != nil {
 		return err
 	}
-	_, sample, err := watchActionTarget(dir, "self")
+	receipt, sample, err := watchLookupActionTarget(dir, "self")
 	if err != nil {
 		return err
 	}
-	review := watchNameReview{Action: "accept", Dir: dir, Sample: sample, Name: args[1], RenameSession: watchHarnessRenameSupported(sample.Tool)}
+	action := watchSessionAction{Action: "rename", Sample: sample, Name: p.pos[1]}
 	if sample.Tool == "claude" {
 		_, record, err := claudeSessionRecord(sample)
 		if err != nil {
 			return err
 		}
-		review.Conversation = record.SessionID
+		action.Conversation = record.SessionID
 	}
-	exe, err := os.Executable()
-	if err != nil {
+	if err := deliverSessionAction(receipt.PID, action); err != nil {
 		return err
 	}
-	payload, err := json.Marshal(review)
-	if err != nil {
-		return err
-	}
-	worker := watchBackgroundCommand(exe, []string{"_rename-after-turn", string(payload)}, nil)
-	if err := worker.Start(); err != nil {
-		return err
-	}
-	defer worker.Process.Release()
-	emit(map[string]interface{}{"queued": true, "pid": sample.PID, "tool": sample.Tool, "name": review.Name, "native_rename": review.RenameSession})
+	emit(map[string]interface{}{"queued": true, "pid": sample.PID, "tool": sample.Tool, "name": action.Name, "native_rename": watchHarnessRenameSupported(sample.Tool)})
 	return nil
 }
 
-func finishSelfRename(payload string) error {
-	var review watchNameReview
-	if err := json.Unmarshal([]byte(payload), &review); err != nil {
-		return err
+func (a *watchApp) queueSelfRename(s watchSample, action watchSessionAction) bool {
+	if !watchValidName(action.Name) || s.PollingMuted || s.ReadOnly {
+		return false
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		return err
+		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
-	return watchFinishRename(ctx, exe, review)
+	review := watchNameReview{Action: "accept", FromSelf: true, Dir: a.dir, Sample: s, Name: action.Name, Conversation: action.Conversation, RenameSession: watchHarnessRenameSupported(s.Tool)}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		_ = watchFinishRename(ctx, exe, review)
+	}()
+	return true
 }
