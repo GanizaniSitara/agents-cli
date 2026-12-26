@@ -35,6 +35,10 @@ func screenComposer(tool string, lines []string) (composerRegion, bool) {
 	end := len(tail)
 	for i := len(tail) - 1; i >= 0; i-- {
 		line := strings.TrimSpace(tail[i])
+		if tool == "codex" && i == len(tail)-1 && strings.EqualFold(line, "tab to queue message") {
+			end = i
+			continue
+		}
 		if draft, ok := composerText(tool, tail[i:end], false); ok {
 			if selectedMasterChoice.MatchString(line) {
 				break

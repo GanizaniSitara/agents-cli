@@ -312,6 +312,13 @@ func hasUnsubmittedInput(text string, lines []string, cursorRow ...int) bool {
 // if a prompt dialog appeared, or if the composer cleared back to an idle prompt without
 // the unsubmitted paste/text.
 func isSubmitted(tool, text string, lines []string, cursorRow ...int) bool {
+	if tool == "codex" {
+		composer, ok := screenComposer(tool, lines)
+		if !ok || composer.draft != "" {
+			return false
+		}
+		return len(cursorRow) == 0 || cursorRow[0] >= composer.start && cursorRow[0] < composer.end
+	}
 	tail := trimBlankTail(lines)
 	if len(tail) == 0 {
 		return false
@@ -394,7 +401,7 @@ func (v submissionVerifier) waitFor(s *Session, text string, timeout time.Durati
 	for {
 		r, err := v.peek(s.PID, 0)
 		if err != nil {
-			if !v.alive(s.PID) {
+			if s.Tool != "codex" && !v.alive(s.PID) {
 				return true
 			}
 			return false
@@ -418,7 +425,18 @@ func (v submissionVerifier) verify(s *Session, text string) bool {
 	// Re-read immediately before retrying so a dialog or failed screen read
 	// cannot cause an unsolicited Enter.
 	r, err := v.peek(s.PID, 0)
-	if err != nil || guessState(s.Tool, r.Lines) == "prompt" || !hasUnsubmittedInput(text, r.Lines, peekCursorRow(r)...) {
+	if err != nil || guessState(s.Tool, r.Lines) == "prompt" {
+		return false
+	}
+	if s.Tool == "codex" {
+		composer, ok := screenComposer(s.Tool, r.Lines)
+		if !ok || composer.draft == "" {
+			return false
+		}
+		if strings.Join(strings.Fields(composer.draft), " ") != strings.Join(strings.Fields(text), " ") && !pastedContentRe.MatchString(composer.draft) {
+			return false
+		}
+	} else if !hasUnsubmittedInput(text, r.Lines, peekCursorRow(r)...) {
 		return false
 	}
 	if err := v.key(s.PID, s.Tool, "enter"); err != nil {
