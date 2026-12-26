@@ -114,7 +114,7 @@ func (a *watchApp) currentSettings() watchSettings {
 	if s := a.settings.Load(); s != nil {
 		return *s
 	}
-	return watchSettings{FirstRowShortcut: watchDefaultFirstRowShortcut}
+	return defaultWatchSettings()
 }
 
 func (a *watchApp) rememberSettings(s watchSettings) {

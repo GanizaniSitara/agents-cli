@@ -105,11 +105,12 @@ func watchQueueShellUpdate(ch chan watchShellUpdate, update watchShellUpdate) {
 }
 
 // runWatchShellWorker applies Explorer shell side-effects (FlashWindowEx,
-// ITaskbarList3 COM, and Shell_NotifyIconW tooltip updates) on its own locked
-// OS thread so slow Explorer RPC/COM calls never freeze panel input or dragging.
+// ITaskbarList3 COM, and Shell_NotifyIconW tooltip/cleanup) on its own locked
+// OS thread so slow Explorer RPC/COM calls never freeze panel input or exit.
 func runWatchShellWorker(ctx context.Context, updates <-chan watchShellUpdate, tray watchTrayData) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	defer tray.update(0, 2)
 	taskbar, releaseTaskbar := openWatchTaskbar()
 	defer releaseTaskbar()
 	flashes := watchFlashController{}
@@ -129,8 +130,8 @@ func runWatchShellWorker(ctx context.Context, updates <-chan watchShellUpdate, t
 		}
 	}
 }
-// A stuck Explorer/console call must not block reader progress or status saves.
-// Both signal controllers belong exclusively to the panel thread.
+
+// panelSignals is a synchronous helper kept for unit tests.
 func (a *watchApp) panelSignals(current string, taskbar *watchTaskbarController, flash func(uintptr, bool), set func(uintptr, uint32) bool) []watchEntry {
 	rows, flashes, states := a.snapshotPanelSignals(current)
 	a.ui.step("timer.flash")
