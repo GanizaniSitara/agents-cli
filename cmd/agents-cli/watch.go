@@ -551,6 +551,9 @@ func watchWorker(afterPID uint32, cooldowns watchCooldowns, dir string, desktopR
 				continue
 			} // Detached or unowned pseudo consoles have no presentation window.
 			s.Title = r.Title
+			if s.Tool == "claude" && !s.ReadOnly {
+				s.Title = watchRestoreClaudeCaption(r.Title, r.Lines)
+			}
 			digest := sha256.Sum256([]byte(strings.Join(r.Lines, "\n")))
 			signature := hex.EncodeToString(digest[:8])
 			if s.Tool != "agy" && s.Tool != "copilot" && previous.sample.RootStarted == rootStarted.Format(time.RFC3339Nano) && previous.sample.Started == s.Started && previous.sample.HWND == hwnd && previous.sample.Signature == signature {
