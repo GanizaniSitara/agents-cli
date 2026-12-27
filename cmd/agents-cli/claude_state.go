@@ -17,6 +17,7 @@ var claudeCmdPrompt = regexp.MustCompile(`(?i)^[a-z]:\\[^<>]*>$`)
 // watcher only; guessState keeps returning "idle" so callers that read it as
 // "the composer can take input" (rename, send verification) are unaffected.
 var (
+	claudeShortSpinner   = regexp.MustCompile(`^[✢✳✶✻✽✺·✦✧] [[:alpha:]][[:alpha:] -]*…\s*$`)
 	claudeDoneLineRe     = regexp.MustCompile(`· done \d{1,2}:\d{2}(?:\s*·\s*(.+?))?\s*$`)
 	claudeStillRunningRe = regexp.MustCompile(`^\d+ (?:shell|monitor|agent)s?(?:, \d+ (?:shell|monitor|agent)s?)* still running$`)
 	claudeFooterWorkRe   = regexp.MustCompile(`^⏵[^·]*· (\d+ (?:shell|monitor)s?(?:, \d+ (?:shell|monitor)s?)*) ·`)
@@ -83,8 +84,14 @@ func claudeState(lines []string) string {
 	if !present && promptRe.MatchString(joined) && claudeChoice.MatchString(joined) {
 		return "prompt"
 	}
-	if spinnerRe.MatchString(joined) {
-		return "busy"
+	for i := len(signals) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(signals[i])
+		if strings.HasPrefix(line, "✻ ") && claudeDoneLineRe.MatchString(line) {
+			break
+		}
+		if spinnerRe.MatchString(line) || claudeShortSpinner.MatchString(line) {
+			return "busy"
+		}
 	}
 	if present {
 		return "idle"

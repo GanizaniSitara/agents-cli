@@ -964,6 +964,9 @@ func watchParkedRoots(dir string, owner int) map[uint32]string {
 }
 
 func watchReason(state string) string {
+	if state == "busy" {
+		return "working"
+	}
 	if state == "error" {
 		return "error"
 	}
