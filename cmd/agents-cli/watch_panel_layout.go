@@ -19,11 +19,20 @@ func watchPanelLayout(entries []watchEntry, current string, desktops []watchDesk
 	rows := []watchEntry{}
 	type counts struct{ stopped, working, unknown int }
 	totals := map[string]*counts{}
+	known := map[string]bool{}
+	for _, desktop := range desktops {
+		known[desktop.ID] = true
+	}
 	for _, entry := range entries {
 		s := entry.Sample
 		if current != "" && s.DesktopID == current {
 			// Status stability controls attention, not session membership. An
 			// idle sample still settling must remain visible between busy reads.
+			rows = append(rows, entry)
+			continue
+		}
+		// There is no desktop to go to, so list the session instead of hiding it.
+		if s.DesktopID == "" || len(desktops) > 0 && !known[s.DesktopID] {
 			rows = append(rows, entry)
 			continue
 		}
@@ -59,7 +68,7 @@ func watchPanelLayout(entries []watchEntry, current string, desktops []watchDesk
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return priority(rows[i]) < priority(rows[j]) })
 	summaries := []watchPanelSummary{}
-	for _, desktop := range append(append([]watchDesktop{}, desktops...), watchDesktop{Name: "Desktop unknown"}) {
+	for _, desktop := range desktops {
 		if c := totals[desktop.ID]; c != nil {
 			if desktop.ID == current {
 				if c.working > 0 {
@@ -74,7 +83,7 @@ func watchPanelLayout(entries []watchEntry, current string, desktops []watchDesk
 				if included[desktop.ID] {
 					prefix = "[x] Go to "
 				}
-				summaries = append(summaries, watchPanelSummary{DesktopID: desktop.ID, Text: prefix + text, Included: included[desktop.ID], Toggle: desktop.ID != ""})
+				summaries = append(summaries, watchPanelSummary{DesktopID: desktop.ID, Text: prefix + text, Included: included[desktop.ID], Toggle: true})
 			}
 		}
 	}

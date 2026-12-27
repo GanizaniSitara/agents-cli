@@ -63,11 +63,43 @@ func TestWatchPanelCurrentDesktopAndSummary(t *testing.T) {
 		{Sample: watchSample{Session: Session{PID: 5, State: "unknown"}}},
 	}
 	rows, summaries := watchPanelLayout(entries, "one", []watchDesktop{{ID: "one", Name: "Desktop 1"}, {ID: "two", Name: "Desktop 2"}}, nil)
-	if len(rows) != 2 || rows[0].Sample.PID != 1 || rows[1].Sample.PID != 2 {
+	if len(rows) != 3 || rows[0].Sample.PID != 1 || rows[1].Sample.PID != 5 || rows[2].Sample.PID != 2 {
 		t.Fatalf("current desktop rows: %+v", rows)
 	}
-	if len(summaries) != 2 || summaries[0].Text != "[ ] Go to Desktop 2 | 1 stopped | 1 working" {
+	if len(summaries) != 1 || summaries[0].Text != "[ ] Go to Desktop 2 | 1 stopped | 1 working" {
 		t.Fatalf("summaries: %v", summaries)
+	}
+}
+
+// A session whose desktop lookup failed, or whose desktop was removed, is
+// listed on every desktop; the only link is to the other real desktop.
+func TestWatchPanelListsSessionsWithoutKnownDesktop(t *testing.T) {
+	entries := []watchEntry{
+		{Sample: watchSample{Session: Session{PID: 1, State: "busy"}, DesktopID: "one"}},
+		{Sample: watchSample{Session: Session{PID: 2, State: "busy"}, DesktopID: "two"}},
+		{Sample: watchSample{Session: Session{PID: 3, State: "busy"}}},
+		{Sample: watchSample{Session: Session{PID: 4, State: "busy"}, DesktopID: "removed"}},
+	}
+	desktops := []watchDesktop{{ID: "one", Name: "Desktop 1"}, {ID: "two", Name: "Desktop 2"}}
+	for _, c := range []struct {
+		current, link string
+		pids          []uint32
+	}{
+		{"one", "[ ] Go to Desktop 2 | 0 stopped | 1 working", []uint32{1, 3, 4}},
+		{"two", "[ ] Go to Desktop 1 | 0 stopped | 1 working", []uint32{2, 3, 4}},
+	} {
+		rows, summaries := watchPanelLayout(entries, c.current, desktops, nil)
+		if len(rows) != len(c.pids) {
+			t.Fatalf("on %s: rows %+v", c.current, rows)
+		}
+		for i, pid := range c.pids {
+			if rows[i].Sample.PID != pid {
+				t.Fatalf("on %s: row %d is %d, want %d", c.current, i, rows[i].Sample.PID, pid)
+			}
+		}
+		if len(summaries) != 1 || summaries[0].Text != c.link || !summaries[0].Toggle {
+			t.Fatalf("on %s: summaries %+v", c.current, summaries)
+		}
 	}
 }
 
