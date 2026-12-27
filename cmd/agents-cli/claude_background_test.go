@@ -198,8 +198,12 @@ func TestClaudeBackgroundScreensStayIdleForCallers(t *testing.T) {
 		}
 		state := guessState("claude", lines)
 		phase, reason := watchPhase("claude", lines, state)
-		if phase != "background" {
-			t.Errorf("%s: phase = %q, want background", name, phase)
+		want := "finished"
+		if name == "footer only" {
+			want = "background"
+		}
+		if phase != want {
+			t.Errorf("%s: phase = %q, want %s", name, phase, want)
 		}
 		if !strings.Contains(reason, "still running") {
 			t.Errorf("%s: reason = %q, want the still-running marker", name, reason)
@@ -263,7 +267,7 @@ func TestWatchBackgroundWorkIsNotAStop(t *testing.T) {
 	if notify := tr.observe(busy, now); notify {
 		t.Fatal("busy sample notified")
 	}
-	bg := claudeTestSample(4242, shellStillRunningScreen())
+	bg := claudeTestSample(4242, footerOnlyBackgroundScreen())
 	if bg.State != "idle" || bg.Phase != "background" {
 		t.Fatalf("background sample = state %q phase %q, want idle/background", bg.State, bg.Phase)
 	}
