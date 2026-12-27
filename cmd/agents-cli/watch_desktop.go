@@ -55,6 +55,30 @@ func (a *watchApp) acceptDesktopState(batch watchBatch) {
 }
 
 func watchCurrentDesktop() string {
+	if id := watchRegistryCurrentDesktop(); id != "" {
+		return id
+	}
+	// Explorer may omit CurrentVirtualDesktop after sign-in even though its
+	// desktop list and the public window-desktop APIs are available.
+	manager, release := openWatchDesktopManager()
+	defer release()
+	if manager != nil {
+		foreground, _, _ := procGetForegroundWindow.Call()
+		return watchVerifiedCurrentDesktop(foreground, watchDesktops(), func(hwnd uintptr) (string, bool) {
+			var current int32
+			hr, _, _ := syscall.SyscallN(manager.VTable[3], uintptr(unsafe.Pointer(manager)), hwnd, uintptr(unsafe.Pointer(&current)))
+			if int32(hr) < 0 || current == 0 {
+				return "", false
+			}
+			id, _ := windowWatchDesktop(manager, hwnd, nil)
+			return id, true
+		})
+	}
+	return ""
+}
+
+// watchRegistryCurrentDesktop never calls Explorer, so it cannot hang with it.
+func watchRegistryCurrentDesktop() string {
 	var session uint32
 	procProcessIdToSessionId.Call(uintptr(windows.GetCurrentProcessId()), uintptr(unsafe.Pointer(&session)))
 	paths := []string{
@@ -77,23 +101,47 @@ func watchCurrentDesktop() string {
 	if desktops := watchDesktops(); len(desktops) == 1 {
 		return desktops[0].ID
 	}
-	// Explorer may omit CurrentVirtualDesktop after sign-in even though its
-	// desktop list and the public window-desktop APIs are available.
-	manager, release := openWatchDesktopManager()
-	defer release()
-	if manager != nil {
-		foreground, _, _ := procGetForegroundWindow.Call()
-		return watchVerifiedCurrentDesktop(foreground, watchDesktops(), func(hwnd uintptr) (string, bool) {
-			var current int32
-			hr, _, _ := syscall.SyscallN(manager.VTable[3], uintptr(unsafe.Pointer(manager)), hwnd, uintptr(unsafe.Pointer(&current)))
-			if int32(hr) < 0 || current == 0 {
-				return "", false
-			}
-			id, _ := windowWatchDesktop(manager, hwnd, nil)
-			return id, true
-		})
-	}
 	return ""
+}
+
+// watchDesktopFromCloak places a window without Explorer. DWM leaves windows on
+// the current desktop uncloaked and shell-cloaks (DWM_CLOAKED_SHELL) those on
+// any other one, which names the desktop only when there are exactly two.
+func watchDesktopFromCloak(cloaked uint32, current string, desktops []watchDesktop) (string, string) {
+	const cloakedShell = 2
+	if cloaked != 0 && (cloaked != cloakedShell || len(desktops) != 2) {
+		return "", ""
+	}
+	var here, other watchDesktop
+	for _, desktop := range desktops {
+		if desktop.ID == current {
+			here = desktop
+		} else {
+			other = desktop
+		}
+	}
+	if here.ID == "" {
+		return "", ""
+	}
+	if cloaked == 0 {
+		return here.ID, here.Name
+	}
+	return other.ID, other.Name
+}
+
+func watchLocalWindowDesktop(hwnd uintptr, desktops []watchDesktop) (string, string) {
+	visible, _, _ := watchUser.NewProc("IsWindowVisible").Call(hwnd)
+	if len(desktops) == 0 || visible == 0 {
+		return "", ""
+	}
+	current := watchRegistryCurrentDesktop()
+	var cloaked uint32
+	hr, _, _ := watchDWM.NewProc("DwmGetWindowAttribute").Call(hwnd, 14, uintptr(unsafe.Pointer(&cloaked)), 4)
+	// A desktop switch between the two reads would name the wrong desktop.
+	if hr != 0 || current != watchRegistryCurrentDesktop() {
+		return "", ""
+	}
+	return watchDesktopFromCloak(cloaked, current, desktops)
 }
 
 func watchVerifiedCurrentDesktop(hwnd uintptr, desktops []watchDesktop, query func(uintptr) (string, bool)) string {
@@ -303,9 +351,11 @@ func moveWatchWindowToDesktop(hwnd uintptr, desktopID string) error {
 	return nil
 }
 
-// watchMoveWindowBounded bounds the COM move with the same deadline the reader
-// worker's watchdog applies to desktop COM calls, so an unresponsive Explorer
-// cannot freeze the panel on a keypress. The stuck goroutine keeps its own
+// A desktop move normally takes milliseconds and the panel waits for it.
+const watchMoveDeadline = 2 * time.Second
+
+// watchMoveWindowBounded bounds the COM move so an unresponsive Explorer
+// cannot freeze the panel on a click or keypress. The stuck goroutine keeps its own
 // locked thread; the panel continues without it.
 func watchMoveWindowBounded(hwnd uintptr, desktopID string) error {
 	type moveResult struct{ err error }
@@ -316,7 +366,7 @@ func watchMoveWindowBounded(hwnd uintptr, desktopID string) error {
 	select {
 	case r := <-done:
 		return r.err
-	case <-time.After(watchReadDeadline):
+	case <-time.After(watchMoveDeadline):
 		return errors.New("desktop move watchdog expired")
 	}
 }
@@ -351,6 +401,9 @@ func openWatchDesktopManager() (*watchDesktopManager, func()) {
 func windowWatchDesktop(manager *watchDesktopManager, hwnd uintptr, desktops []watchDesktop) (string, string) {
 	if len(desktops) == 1 && desktops[0].ID == "single-desktop" {
 		return desktops[0].ID, desktops[0].Name
+	}
+	if id, name := watchLocalWindowDesktop(hwnd, desktops); id != "" {
+		return id, name
 	}
 	if manager == nil {
 		return "", "Desktop unknown"

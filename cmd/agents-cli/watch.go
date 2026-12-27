@@ -419,6 +419,10 @@ func watchWorker(afterPID uint32, cooldowns watchCooldowns, dir string, desktopR
 			}
 			desktops = watchDesktops()
 			batch.Desktops, batch.CurrentDesktop = desktops, watchCurrentDesktop()
+		} else {
+			// Explorer timed out recently: keep to what the registry holds.
+			desktops = watchDesktops()
+			batch.Desktops, batch.CurrentDesktop = desktops, watchRegistryCurrentDesktop()
 		}
 		batch.Stage = "discovery"
 		if err := watchPublishProgress(batch, &published, encoder.Encode, deadline.Reset); err != nil {
@@ -568,7 +572,7 @@ func watchWorker(afterPID uint32, cooldowns watchCooldowns, dir string, desktopR
 			desktopID, desktop := previous.sample.DesktopID, previous.sample.Desktop
 			if desktopDeferred {
 				// The parent retains the last desktop across worker replacements.
-				desktopID, desktop = "", ""
+				desktopID, desktop = watchLocalWindowDesktop(hwnd, desktops)
 			} else if previous.sample.RootStarted != rootStarted.Format(time.RFC3339Nano) || previous.sample.HWND != hwnd || time.Since(previous.desktopRead) >= 5*time.Second {
 				if err := step("read.desktop"); err != nil {
 					return err
