@@ -39,7 +39,12 @@ func TestClaudeCompactNoticeKeepsFinishedTurn(t *testing.T) {
 		t.Error("the notice hid the question")
 	}
 	// Ordinary output that mentions the word is not the notice.
-	if claudeCompactNotice.MatchString("● The session will auto-compact next time.") {
-		t.Error("output taken for the notice")
+	for _, line := range []string{
+		"● The session will auto-compact next time.",
+		strings.Repeat(" ", 24) + "enable auto-compact in settings",
+	} {
+		if claudeCompactNotice.MatchString(line) {
+			t.Errorf("output %q taken for the notice", line)
+		}
 	}
 }
