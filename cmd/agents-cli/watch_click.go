@@ -19,7 +19,9 @@ func watchPanelRenderKey(rows []watchEntry, summaries []watchPanelSummary, offse
 	// Include every painted value and target identity, not just state/PID.
 	// Screen hashes are not painted; animation alone must remain cheap.
 	paintRows := append([]watchEntry(nil), rows...)
+	renameStatus := make([]string, len(rows))
 	for i := range paintRows {
+		renameStatus[i] = watcherRenames.status(rows[i].Sample)
 		paintRows[i].Sample.Signature = ""
 		paintRows[i].Sample.MasterCompletion = ""
 		paintRows[i].Sample.MasterPrompt = ""
@@ -35,7 +37,8 @@ func watchPanelRenderKey(rows []watchEntry, summaries []watchPanelSummary, offse
 		Desktop          string
 		Stopped, Unknown int
 		Tick             int64
-	}{paintRows, summaries, offset, capacity, desktop, stopped, unknown, tick})
+		RenameStatus     []string
+	}{paintRows, summaries, offset, capacity, desktop, stopped, unknown, tick, renameStatus})
 	return string(b)
 }
 
@@ -189,6 +192,9 @@ func (f watchPanelFrame) hit(x, y int) watchPanelPress {
 func watchRowLabel(s watchSample) string { return firstNonEmpty(s.Name, s.Title, fmt.Sprint(s.PID)) }
 
 func watchRowDescription(s watchSample) string {
+	if status := watcherRenames.status(s); status != "" {
+		return status
+	}
 	if s.SuggestedName != "" {
 		return "Suggested: " + s.SuggestedName
 	}

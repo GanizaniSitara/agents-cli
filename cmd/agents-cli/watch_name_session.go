@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"golang.org/x/sys/windows"
 )
 
 const watchRenameBusy = "Rename queued until the session is idle."
@@ -58,6 +60,32 @@ func watchRenameComposerEmpty(tool string, lines []string) bool {
 	}
 	composer, ok := screenComposer(tool, lines)
 	return ok && composer.draft == ""
+}
+
+func renameInputReady(tool string, r *peekResult) bool {
+	if renameMenu(tool, r.Lines) {
+		return false
+	}
+	if tool != "claude" {
+		// A harness can briefly paint typed text outside its input frame, which
+		// then looks empty. The caret still follows the text, so refuse unless
+		// it sits on a bare prompt.
+		caret := strings.TrimSpace(r.CursorPrefix)
+		return watchRenameComposerEmpty(tool, r.Lines) && (caret == "" || caret == "❯" || caret == ">" || caret == "›")
+	}
+	// At Home a real draft has the same caret as ghost text. Only accept
+	// visible text when the entire single-line suggestion is grey.
+	if !claudeRenameReady(r) {
+		return false
+	}
+	draft, row, _ := claudeRenameFrame(r.Lines)
+	// composerText normalizes placeholders such as Try "..." to empty.
+	// A user can also type that literal text, so check the actual row.
+	prompt := strings.TrimSpace(r.Lines[row-1])
+	if draft == "" && (prompt == "❯" || prompt == ">" || prompt == "›") {
+		return true
+	}
+	return row == r.ComposerStartRow && r.ComposerDim && !strings.Contains(draft, "\n")
 }
 
 func watchHarnessRenameConfirmed(tool, name string, lines []string) bool {
@@ -148,7 +176,7 @@ func watchRenameHarness(tool, name string, validate func() error, read func() (*
 	if err != nil {
 		return "", err
 	}
-	if !(tool == "claude" && claudeRenameReady(before)) && !watchRenameComposerEmpty(tool, before.Lines) {
+	if !renameInputReady(tool, before) {
 		if watchRenameState(tool, before.Lines) == "busy" {
 			return "", errors.New(watchRenameBusy)
 		}
@@ -177,6 +205,9 @@ func watchRenameHarness(tool, name string, validate func() error, read func() (*
 		}
 		if after.Title == name && before.Title != name {
 			return name, nil
+		}
+		if tool == "copilot" && after.Title == name+" - GitHub Copilot" && before.Title != after.Title {
+			return after.Title, nil
 		}
 		if watchHarnessRenameConfirmed(tool, name, after.Lines) && (submitted || !watchHarnessRenameConfirmed(tool, name, before.Lines)) {
 			if !watchRenameTitleExpected(tool, before.Title, after.Title, name) {
@@ -252,12 +283,67 @@ func watchCodexSavedName(home, id, name string) bool {
 	return false
 }
 
+// A named object lives exactly as long as its handles. Both direct CLI
+// requests and watcher workers execute this code in separate helpers.
+func acquireRename(pid uint32) (windows.Handle, error) {
+	h, err := windows.CreateMutex(nil, false, windows.StringToUTF16Ptr(fmt.Sprintf("Local\\agents-cli-rename-%d", pid)))
+	if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		windows.CloseHandle(h)
+		return 0, errors.New(watchRenameBusy)
+	}
+	return h, err
+}
+
 func watchApplyReviewedName(review watchNameReview) error {
 	if review.Action != "accept" {
 		return errors.New("Rename requires explicit confirmation.")
 	}
 	s := review.Sample
+	h, err := acquireRename(s.PID)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(h)
+	if err := applyRename(review); err != nil {
+		return err
+	}
+	if !review.RenameSession && review.Dir != "" {
+		return watchSaveName(review.Dir, s, watchNameRecord{Name: review.Name})
+	}
+	return nil
+}
+
+func (review watchNameReview) stillPending() bool {
+	if review.PendingEvent == "" {
+		return true
+	}
+	h, err := windows.OpenEvent(windows.SYNCHRONIZE, false, windows.StringToUTF16Ptr(review.PendingEvent))
+	if err != nil {
+		return false
+	}
+	windows.CloseHandle(h)
+	return true
+}
+
+func guardRenameSend(tool string, read func() (*peekResult, error), send func(string) (bool, error)) func(string) (bool, error) {
+	return func(text string) (bool, error) {
+		fresh, err := read()
+		if err != nil {
+			return false, err
+		}
+		if !renameInputReady(tool, fresh) {
+			return false, errors.New(watchRenameDraft)
+		}
+		return send(text)
+	}
+}
+
+func applyRename(review watchNameReview) (result error) {
+	s := review.Sample
 	if !review.RenameSession {
+		if !review.stillPending() {
+			return context.Canceled
+		}
 		return watchRenameWindow(s, review.Name)
 	}
 	if !watchHarnessRenameSupported(s.Tool) {
@@ -296,65 +382,80 @@ func watchApplyReviewedName(review watchNameReview) error {
 	if err := requirePolling(live); err != nil {
 		return err
 	}
+	if err := sendable(live); err != nil {
+		return err
+	}
+	if s.Tool != "claude" {
+		if err := selfSlashRefusal(live, "inject", "/rename"); err != nil {
+			return err
+		}
+	}
 	if s.Tool != "agy" && agentRuntimeWork(*live, procs, commandLine, startTime) > 0 {
 		return errors.New(watchRenameBusy)
 	}
-	read := func() (*peekResult, error) { return peek(s.PID, 0) }
+	if err := attachVerified(s.PID, s.RootStarted, startTime, func() error { return attach(s.PID) }); err != nil {
+		return err
+	}
+	defer pFreeConsole.Call()
+	in, err := openConsole("CONIN$")
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(in)
+	write := func(records []inputRecord) error { return writeInput(in, records) }
+	readRows := func(above int) (*peekResult, error) {
+		r := peekAttached(above, func(string) bool { return true }, &peekResult{})
+		if r.Error != "" {
+			return nil, errors.New(r.Error)
+		}
+		return r, nil
+	}
+	read := func() (*peekResult, error) { return readRows(0) }
 	before, err := read()
 	if err != nil {
 		return err
 	}
-	if review.FromSelf {
-		// Harnesses can change the caption from a permission prompt to the
-		// thread name while the calling turn finishes.
-		s.Title = before.Title
-	} else if before.Title != s.Title {
+	if !review.acceptsRenameTitle(before.Title) {
 		return errors.New("Title changed. Reopen Rename.")
 	}
+	s.Title = before.Title
 	state := watchRenameState(s.Tool, before.Lines)
 	if state == "busy" {
 		return errors.New(watchRenameBusy)
 	}
-	send := func(text string) (bool, error) {
-		if s.Tool == "claude" {
-			if err := inject(s.PID, text, false); err != nil {
-				return false, err
+	staged := ""
+	defer func() {
+		if result != nil && staged != "" {
+			if cleanErr := cleanupRename(review, staged, validate, read, write); cleanErr != nil {
+				result = fmt.Errorf("%w; inspect the composer: %v", result, cleanErr)
 			}
-			for attempt := 0; attempt < 8; attempt++ {
-				time.Sleep(100 * time.Millisecond)
-				if err := validate(); err != nil {
-					return false, err
-				}
-				r, err := read()
-				if err != nil {
-					return false, err
-				}
-				draft, _, ok := claudeRenameFrame(r.Lines)
-				if ok && draft == text && claudeState(r.Lines) == "idle" {
-					return true, sendKey(s.PID, "enter")
-				}
-			}
-			return false, errors.New("Claude input differed from the rename command. Inspect the composer; Enter was not sent.")
 		}
-		exe, err := os.Executable()
-		if err != nil {
+	}()
+	send := guardRenameSend(s.Tool, read, func(text string) (submitted bool, err error) {
+		audit := startSendAudit("send")
+		defer func() { audit.finish(err, false) }()
+		audit.input(len(text), true, false, "")
+		audit.resolve(live, procs)
+		if err = audit.dispatch("inject"); err != nil {
 			return false, err
 		}
-		cmd := helperCommand(ctx, exe, text)
-		cmd.Args = []string{exe, "send", strconv.FormatUint(uint64(s.PID), 10), "--stdin", "--via", "inject", "--expect-started", live.Started}
-		cmd.WaitDelay = 250 * time.Millisecond
-		out, err := cmd.Output()
-		if err != nil {
-			return false, fmt.Errorf("Session rename failed; inspect it before retrying: %w", err)
+		if err = validate(); err != nil {
+			return false, err
 		}
-		var receipt struct {
-			Submitted bool `json:"submitted"`
+		fresh, e := read()
+		if e != nil {
+			return false, e
 		}
-		if err := json.Unmarshal(out, &receipt); err != nil {
-			return false, errors.New("Invalid session rename receipt. Inspect it before retrying.")
+		if !renameInputReady(s.Tool, fresh) {
+			return false, errors.New(watchRenameDraft)
 		}
-		return receipt.Submitted, nil
-	}
+		if !review.stillPending() {
+			return false, context.Canceled
+		}
+		staged = text
+		err = submitRename(review, text, validate, read, write)
+		return err == nil, err
+	})
 	confirmationWait := 8 * time.Second
 	if s.Tool == "codex" {
 		confirmationWait = 2 * time.Second
@@ -378,7 +479,7 @@ func watchApplyReviewedName(review watchNameReview) error {
 	if s.Tool == "codex" && (errors.Is(err, errRenameUnconfirmed) || errors.Is(err, errRenameUncertain)) {
 		// A narrow footer and a pinned or abbreviated window title can hide
 		// the full name. Ask this same idle console for its current thread.
-		probe := func() (*peekResult, error) { return peek(s.PID, 80) }
+		probe := func() (*peekResult, error) { return readRows(80) }
 		screen, e := probe()
 		if e != nil {
 			return e
@@ -412,10 +513,11 @@ func watchApplyReviewedName(review watchNameReview) error {
 	if err != nil {
 		return err
 	}
+	staged = ""
 	if review.Dir != "" {
-		// Persist the confirmed session name for the panel immediately so an
-		// application-title override in Terminal cannot lose the panel label.
-		_ = watchSaveName(review.Dir, s, watchNameRecord{Name: review.Name})
+		if err := watchSaveName(review.Dir, s, watchNameRecord{Name: review.Name}); err != nil {
+			return fmt.Errorf("Session renamed; saving watcher label failed: %w", err)
+		}
 	}
 	s.Title = title // The harness itself may already have changed its title.
 	if err := watchRenameWindow(s, review.Name); err != nil {

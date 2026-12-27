@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unsafe"
@@ -99,22 +98,41 @@ func watchReadNames(dir string) map[string]watchNameRecord {
 	return m
 }
 
-var watchSaveNameMu sync.Mutex
-
 func watchSaveName(dir string, s watchSample, r watchNameRecord) error {
-	watchSaveNameMu.Lock()
-	defer watchSaveNameMu.Unlock()
-	m := watchReadNames(dir)
-	m[watchNameKey(s)] = r
-	b, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := filepath.Join(dir, "names.tmp")
-	if err = os.WriteFile(tmp, b, 0600); err != nil {
-		return err
-	}
-	return windows.MoveFileEx(windows.StringToUTF16Ptr(tmp), windows.StringToUTF16Ptr(filepath.Join(dir, "names.json")), windows.MOVEFILE_REPLACE_EXISTING)
+	path := filepath.Join(dir, "names.json")
+	return withFileLock(path, func() error {
+		m := map[string]watchNameRecord{}
+		b, err := os.ReadFile(path)
+		if err == nil {
+			if err = json.Unmarshal(b, &m); err != nil {
+				return err
+			}
+			if m == nil {
+				return errors.New("invalid names file")
+			}
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		m[watchNameKey(s)] = r
+		b, err = json.MarshalIndent(m, "", "  ")
+		if err != nil {
+			return err
+		}
+		tmp, err := os.CreateTemp(dir, "names-*.tmp")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(tmp.Name())
+		_, err = tmp.Write(b)
+		closeErr := tmp.Close()
+		if err != nil {
+			return err
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		return windows.MoveFileEx(windows.StringToUTF16Ptr(tmp.Name()), windows.StringToUTF16Ptr(path), windows.MOVEFILE_REPLACE_EXISTING)
+	})
 }
 
 func watchGenericTitle(s Session) bool {
@@ -261,6 +279,8 @@ func watchShortName(name string) string {
 }
 
 type watchNameReview struct {
+	PendingEvent  string
+	PreviousTitle string
 	FromSelf      bool
 	Conversation  string
 	RenameSession bool
@@ -300,7 +320,7 @@ func watchReviewName(ctx context.Context, dir string, s watchSample) {
 		return
 	}
 	if result.Action == "accept" && result.Error == "" {
-		go watchFinishRename(ctx, exe, result)
+		watcherRenames.enqueue(ctx, exe, result, watchFinishRename)
 	}
 	if result.Action == "dismiss" {
 		err = watchSaveName(dir, s, watchNameRecord{Dismissed: true})
@@ -313,7 +333,8 @@ func watchReviewName(ctx context.Context, dir string, s watchSample) {
 func watchFinishRename(ctx context.Context, exe string, r watchNameReview) error {
 	input, _ := json.Marshal(r)
 	for ctx.Err() == nil {
-		attempt, cancel := context.WithTimeout(ctx, 25*time.Second)
+		// Replacement stops retries, but must never kill a helper mid-keystroke.
+		attempt, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
 		cmd := helperCommand(attempt, exe, string(input), "name-apply", strconv.FormatUint(uint64(r.Sample.PID), 10))
 		cmd.WaitDelay = 100 * time.Millisecond
 		out, err := cmd.Output()
@@ -322,10 +343,7 @@ func watchFinishRename(ctx context.Context, exe string, r watchNameReview) error
 			err = helperErr(out)
 		}
 		if err == nil {
-			if err = watchSaveName(r.Dir, r.Sample, watchNameRecord{Name: r.Name}); err != nil {
-				watchRuntimeEvent(r.Dir, "name-save-failed", err.Error(), 0)
-			}
-			return err
+			return nil
 		}
 		if err.Error() == watchRenameConversation {
 			if next := watchClearedConversation(ctx, r); next != "" {
