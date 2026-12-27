@@ -45,7 +45,7 @@ func watchPanelLayout(entries []watchEntry, current string, desktops []watchDesk
 			totals[s.DesktopID] = c
 		}
 		switch {
-		case s.State == "busy" || s.Phase == "working":
+		case s.State == "busy" || s.Phase == "working" || s.Phase == "background":
 			c.working++
 		case s.State == "unknown":
 			c.unknown++
@@ -61,7 +61,7 @@ func watchPanelLayout(entries []watchEntry, current string, desktops []watchDesk
 		if row.Pinned {
 			return -1
 		}
-		if row.Sample.State == "busy" || row.Sample.Phase == "working" {
+		if row.Sample.State == "busy" || row.Sample.Phase == "working" || row.Sample.Phase == "background" {
 			return 5
 		}
 		return watchPanelGroup(row.Sample)

@@ -66,7 +66,8 @@ func shellStillRunningScreen() []string {
 }
 
 // Turn ended with a monitor still running; footer carries no work segment
-// (the cut-off footer shape), so only the done line is evidence.
+// (the cut-off footer shape), so only the done line is evidence. The composer
+// is empty, so the screen must stay rename-ready.
 func monitorStillRunningScreen() []string {
 	return claudeTestScreen([]string{
 		"● Checked the queue; the monitor keeps running on its own.",
@@ -175,7 +176,10 @@ func TestClaudeNormalSpinnerStillBusy(t *testing.T) {
 	}
 }
 
-func TestClaudeBackgroundWorkScreens(t *testing.T) {
+// Background screens keep state "idle" for every guessState caller (rename,
+// send verification read it as "the composer can take input"); only the
+// watcher phase marks them, with the still-running marker as the reason.
+func TestClaudeBackgroundScreensStayIdleForCallers(t *testing.T) {
 	screens := map[string][]string{
 		"shell still running":   shellStillRunningScreen(),
 		"monitor still running": monitorStillRunningScreen(),
@@ -183,11 +187,16 @@ func TestClaudeBackgroundWorkScreens(t *testing.T) {
 		"footer only":           footerOnlyBackgroundScreen(),
 	}
 	for name, lines := range screens {
-		state := guessState("claude", lines)
-		if state != "background" {
-			t.Errorf("%s: state = %q, want background", name, state)
-			continue
+		if got := guessState("claude", lines); got != "idle" {
+			t.Errorf("%s: guessState = %q, want idle", name, got)
 		}
+		if got := claudeState(lines); got != "idle" {
+			t.Errorf("%s: claudeState = %q, want idle", name, got)
+		}
+		if got := watchRenameState("claude", lines); got != "idle" {
+			t.Errorf("%s: watchRenameState = %q, want idle", name, got)
+		}
+		state := guessState("claude", lines)
 		phase, reason := watchPhase("claude", lines, state)
 		if phase != "background" {
 			t.Errorf("%s: phase = %q, want background", name, phase)
@@ -199,35 +208,48 @@ func TestClaudeBackgroundWorkScreens(t *testing.T) {
 			t.Errorf("%s: unexpected Ask/Owner marker", name)
 		}
 	}
+	// An empty-composer background screen is rename-ready.
+	if !watchRenameComposerEmpty("claude", monitorStillRunningScreen()) {
+		t.Error("background screen with empty composer is not rename-ready")
+	}
 }
 
 func TestClaudePlainFinishedStaysIdle(t *testing.T) {
 	for name, lines := range map[string][]string{
-		"plain done line": plainDoneScreen(),
+		"plain done line":   plainDoneScreen(),
 		"done scrolled off": plainFinishedScreen(),
 	} {
 		if got := guessState("claude", lines); got != "idle" {
 			t.Errorf("%s: state = %q, want idle", name, got)
 		}
+		if phase, _ := watchPhase("claude", lines, "idle"); phase == "background" {
+			t.Errorf("%s: phase = background, want a normal idle phase", name)
+		}
 	}
 }
 
 func TestClaudeBackgroundQuestionStillAlerts(t *testing.T) {
-	// A final message that asks the owner something must not be swallowed by
-	// the background-work rule: it stays a normal stop that alerts.
+	// A final message that asks the owner something must not take the
+	// background phase: it stays a normal stop that alerts.
 	lines := questionWithBackgroundScreen()
 	if !feedAsk(lines) {
 		t.Fatal("question screen: feedAsk = false, want true")
 	}
 	if got := guessState("claude", lines); got != "idle" {
-		t.Errorf("question with background work: state = %q, want idle so the stop still alerts", got)
+		t.Errorf("question with background work: state = %q, want idle", got)
+	}
+	if phase, _ := watchPhase("claude", lines, "idle"); phase == "background" {
+		t.Error("question with background work took the background phase; it must stay a normal stop")
 	}
 	owner := ownerMarkerWithBackgroundScreen()
 	if !feedOwnerMarker(owner) {
 		t.Fatal("owner screen: feedOwnerMarker = false, want true")
 	}
 	if got := guessState("claude", owner); got != "idle" {
-		t.Errorf("OWNER marker with background work: state = %q, want idle so the stop still alerts", got)
+		t.Errorf("OWNER marker with background work: state = %q, want idle", got)
+	}
+	if phase, _ := watchPhase("claude", owner, "idle"); phase == "background" {
+		t.Error("OWNER marker with background work took the background phase; it must stay a normal stop")
 	}
 }
 
@@ -242,8 +264,8 @@ func TestWatchBackgroundWorkIsNotAStop(t *testing.T) {
 		t.Fatal("busy sample notified")
 	}
 	bg := claudeTestSample(4242, shellStillRunningScreen())
-	if bg.State != "background" {
-		t.Fatalf("background screen state = %q, want background", bg.State)
+	if bg.State != "idle" || bg.Phase != "background" {
+		t.Fatalf("background sample = state %q phase %q, want idle/background", bg.State, bg.Phase)
 	}
 	if notify := tr.observe(bg, now.Add(2*time.Second)); notify {
 		t.Fatal("background work raised a stop notification")
@@ -266,6 +288,22 @@ func TestWatchBackgroundWorkIsNotAStop(t *testing.T) {
 	if tr.entries[4242].Transition != "" {
 		t.Fatalf("resume transition = %q, want none (no stop was raised)", tr.entries[4242].Transition)
 	}
+	// Background again, then a later genuine finish must still alert.
+	tr.observe(bg, now.Add(32*time.Second))
+	done := claudeTestSample(4242, plainDoneScreen())
+	if done.State != "idle" || done.Phase == "background" {
+		t.Fatalf("genuine finish sample = state %q phase %q, want idle with a normal phase", done.State, done.Phase)
+	}
+	if notify := tr.observe(done, now.Add(33*time.Second)); notify {
+		t.Fatal("first genuine-idle sample must only arm the debounce")
+	}
+	if notify := tr.observe(done, now.Add(35*time.Second)); !notify {
+		t.Fatal("genuine finish after background work must alert")
+	}
+	e = tr.entries[4242]
+	if !e.Stopped || !e.Attention {
+		t.Fatal("genuine finish after background work not marked stopped/attention")
+	}
 }
 
 func TestWatchBackgroundQuestionStillAlerts(t *testing.T) {
@@ -275,6 +313,9 @@ func TestWatchBackgroundQuestionStillAlerts(t *testing.T) {
 	q := claudeTestSample(4242, questionWithBackgroundScreen())
 	if q.State != "idle" || !q.Ask {
 		t.Fatalf("question sample = state %q ask %v, want idle+ask", q.State, q.Ask)
+	}
+	if q.Phase == "background" {
+		t.Fatalf("question sample took the background phase %q; it must stay a normal stop", q.Phase)
 	}
 	if notify := tr.observe(q, now.Add(2*time.Second)); notify {
 		t.Fatal("first idle sample must only arm the debounce")
@@ -299,5 +340,74 @@ func TestWatchPlainFinishedStillAlerts(t *testing.T) {
 	tr.observe(done, now.Add(2*time.Second))
 	if notify := tr.observe(done, now.Add(4*time.Second)); !notify {
 		t.Fatal("plain finish must still notify like before")
+	}
+}
+
+// Background rows count and sort as working rows in the panel layout.
+func TestWatchPanelLayoutBackgroundCountsAsWorking(t *testing.T) {
+	desktops := []watchDesktop{{ID: "d1", Name: "One"}, {ID: "d2", Name: "Two"}}
+	bg := watchEntry{Sample: watchSample{
+		Session:   Session{PID: 101, Tool: "claude", State: "idle"},
+		Phase:     "background",
+		Reason:    "1 shell still running",
+		DesktopID: "d2",
+		HWND:      11,
+	}}
+	work := watchEntry{Sample: watchSample{
+		Session:   Session{PID: 102, Tool: "claude", State: "busy"},
+		Phase:     "working",
+		DesktopID: "d2",
+		HWND:      12,
+	}}
+	// Other-desktop rows are counted in that desktop's summary even when the
+	// desktop is not included in the view.
+	_, summaries := watchPanelLayout([]watchEntry{bg, work}, "d1", desktops, map[string]bool{})
+	var d2 string
+	for _, s := range summaries {
+		if s.DesktopID == "d2" {
+			d2 = s.Text
+		}
+	}
+	if !strings.Contains(d2, "0 stopped | 2 working") {
+		t.Errorf("other-desktop summary = %q, want both background and working rows counted as working", d2)
+	}
+	// Visible rows: background sorts with working rows, behind idle/stopped.
+	bgHere := watchEntry{Sample: watchSample{
+		Session:   Session{PID: 201, Tool: "claude", State: "idle"},
+		Phase:     "background",
+		DesktopID: "d1",
+		HWND:      21,
+	}}
+	workHere := watchEntry{Sample: watchSample{
+		Session:   Session{PID: 202, Tool: "claude", State: "busy"},
+		Phase:     "working",
+		DesktopID: "d1",
+		HWND:      22,
+	}}
+	idleHere := watchEntry{Sample: watchSample{
+		Session:   Session{PID: 203, Tool: "claude", State: "idle"},
+		Phase:     "idle",
+		DesktopID: "d1",
+		HWND:      23,
+	}}
+	stoppedHere := watchEntry{Stopped: true, Sample: watchSample{
+		Session:   Session{PID: 204, Tool: "claude", State: "idle"},
+		Phase:     "idle",
+		DesktopID: "d1",
+		HWND:      24,
+	}}
+	rows, _ := watchPanelLayout([]watchEntry{bgHere, stoppedHere, idleHere, workHere}, "d1", desktops, map[string]bool{})
+	order := []uint32{}
+	for _, r := range rows {
+		order = append(order, r.Sample.PID)
+	}
+	want := []uint32{204, 203, 201, 202} // stopped, idle, then background+working (stable)
+	if len(order) != len(want) {
+		t.Fatalf("sorted rows = %v, want %v", order, want)
+	}
+	for i := range want {
+		if order[i] != want[i] {
+			t.Fatalf("sorted rows = %v, want %v (background must sort as working)", order, want)
+		}
 	}
 }

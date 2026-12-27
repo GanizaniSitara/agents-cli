@@ -13,9 +13,9 @@ var claudeCmdPrompt = regexp.MustCompile(`(?i)^[a-z]:\\[^<>]*>$`)
 // A turn that ended while shell, monitor or agent work continues in the
 // background: the done line carries a marker ("✻ Sautéed for 25s · done 11:41
 // · 1 shell still running"), and the status footer keeps its "· N shells"
-// segment once "esc to interrupt" is gone. claudeState only reaches these
-// checks after spinnerRe failed, so no live spinner or interrupt footer is
-// on screen.
+// segment once "esc to interrupt" is gone. watchPhase reads this for the
+// watcher only; guessState keeps returning "idle" so callers that read it as
+// "the composer can take input" (rename, send verification) are unaffected.
 var (
 	claudeDoneLineRe     = regexp.MustCompile(`· done \d{1,2}:\d{2}(?:\s*·\s*(.+?))?\s*$`)
 	claudeStillRunningRe = regexp.MustCompile(`^\d+ (?:shell|monitor|agent)s?(?:, \d+ (?:shell|monitor|agent)s?)* still running$`)
@@ -85,12 +85,6 @@ func claudeState(lines []string) string {
 	}
 	if spinnerRe.MatchString(joined) {
 		return "busy"
-	}
-	// Background work is not a stop: the session resumes by itself and must
-	// not alert. A final message that asks the owner a question (Ask) or
-	// carries the OWNER: marker still goes through the normal stop path.
-	if work := claudeBackgroundWork(lines); work != "" && !feedAsk(lines) && !feedOwnerMarker(lines) {
-		return "background"
 	}
 	if present {
 		return "idle"
