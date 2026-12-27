@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -20,6 +21,119 @@ import (
 )
 
 const shelfFixtureID = "12345678-1234-5678-1234-123456789abc"
+
+// focusSampler records the PIDs of foreground windows observed while a flow
+// runs, so a focus assertion can attribute a change to the test's own
+// processes instead of failing on unrelated applications that the owner or
+// another session focused mid-flow.
+type focusSampler struct {
+	stopCh chan struct{}
+	once   sync.Once
+	mu     sync.Mutex
+	pids   []uint32
+	titles map[uint32]string
+}
+
+func startFocusSampler() *focusSampler {
+	s := &focusSampler{stopCh: make(chan struct{}), titles: map[uint32]string{}}
+	go func() {
+		for {
+			select {
+			case <-s.stopCh:
+				return
+			default:
+			}
+			h, _, _ := watchUser.NewProc("GetForegroundWindow").Call()
+			pid := watchWindowPID(h)
+			s.mu.Lock()
+			s.pids = append(s.pids, pid)
+			if _, ok := s.titles[pid]; !ok {
+				s.titles[pid] = watchWindowTitle(h)
+			}
+			s.mu.Unlock()
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	return s
+}
+
+func (s *focusSampler) stopAndPIDs() ([]uint32, map[uint32]string) {
+	s.once.Do(func() { close(s.stopCh) })
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	titles := map[uint32]string{}
+	for k, v := range s.titles {
+		titles[k] = v
+	}
+	return append([]uint32(nil), s.pids...), titles
+}
+
+// focusOwnedPIDs returns the PIDs the test owns: the test binary, the given
+// root processes and their current descendants. Console windows belong to
+// conhost children, so the roots alone are not enough.
+func focusOwnedPIDs(roots ...uint32) map[uint32]bool {
+	list := []uint32{uint32(os.Getpid())}
+	for _, r := range roots {
+		if r != 0 {
+			list = append(list, r)
+		}
+	}
+	owned := map[uint32]bool{}
+	for _, r := range list {
+		owned[r] = true
+	}
+	if m, err := snapshot(); err == nil {
+		for _, r := range list {
+			for _, d := range m.descendants(r) {
+				owned[d] = true
+			}
+		}
+	}
+	return owned
+}
+
+// focusAncestry describes a PID's process chain for failure messages.
+func focusAncestry(m procMap, pid uint32) string {
+	var parts []string
+	for i := 0; i < 8 && pid != 0 && m != nil && m[pid] != nil; i++ {
+		parts = append(parts, fmt.Sprintf("%d(%s)", pid, m[pid].Name))
+		pid = m[pid].PPID
+	}
+	return strings.Join(parts, " <- ")
+}
+
+// checkFocusUnstolen fails if any foreground window observed during the flow
+// (sampled plus the final one) belongs to the test's own processes. Focus
+// changes to unrelated applications are logged, not failed: on a shared
+// desktop the owner or another session can focus a window mid-flow, which
+// endpoint-equality assertions misattribute to the flow under test.
+func checkFocusUnstolen(t *testing.T, samples *focusSampler, foreground, after uintptr, roots ...uint32) {
+	t.Helper()
+	sampled, titles := samples.stopAndPIDs()
+	owned := focusOwnedPIDs(roots...)
+	m, _ := snapshot()
+	var stolen []string
+	seen := map[uint32]bool{}
+	for _, pid := range append(sampled, watchWindowPID(after)) {
+		if owned[pid] && !seen[pid] {
+			seen[pid] = true
+			name := ""
+			if m != nil && m[pid] != nil {
+				name = m[pid].Name
+			}
+			stolen = append(stolen, fmt.Sprintf("pid=%d name=%s title=%q ancestry=%s", pid, name, titles[pid], focusAncestry(m, pid)))
+		}
+	}
+	if len(stolen) != 0 {
+		t.Fatalf("flow activated its own window (%s): before hwnd=%v title=%q pid=%d, after hwnd=%v title=%q pid=%d",
+			strings.Join(stolen, "; "), foreground, watchWindowTitle(foreground), watchWindowPID(foreground),
+			after, watchWindowTitle(after), watchWindowPID(after))
+	}
+	if after != foreground {
+		t.Logf("ambient focus change during flow (before %q pid %d, after %q pid %d); no test-owned window was foreground",
+			watchWindowTitle(foreground), watchWindowPID(foreground), watchWindowTitle(after), watchWindowPID(after))
+	}
+}
 
 func TestShelfResumeIdentityAfterLauncherOptions(t *testing.T) {
 	if got := resumeThread("codex.exe --no-daemon --dangerously-bypass-approvals-and-sandbox -m gpt-6.2-astra resume " + shelfFixtureID); got != shelfFixtureID {
@@ -233,6 +347,8 @@ func testShelfNativeRoundTrip(t *testing.T, host bool) {
 	}
 	dir := t.TempDir()
 	foreground, _, _ := watchUser.NewProc("GetForegroundWindow").Call()
+	focusSamples := startFocusSampler()
+	defer focusSamples.stopAndPIDs()
 	sample.Working = !host // Exercise immediate busy shelving as well as graceful idle exit.
 	if err := watchShelfAction(dir, "save", "", shelfReviewJSON(sample)); err != nil {
 		t.Fatal(err)
@@ -298,9 +414,7 @@ func testShelfNativeRoundTrip(t *testing.T, host bool) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	after, _, _ := watchUser.NewProc("GetForegroundWindow").Call()
-	if after != foreground {
-		t.Fatal("shelf/resume stole foreground focus")
-	}
+	checkFocusUnstolen(t, focusSamples, foreground, after, pid, agentPID, restored.ResumedPID)
 	t.Log("real hidden console saved current PID/session identity, gracefully exited, resumed same ID/profile/folder, duplicate refused; no owner session touched")
 }
 
