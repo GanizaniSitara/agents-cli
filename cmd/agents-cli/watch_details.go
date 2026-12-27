@@ -211,6 +211,14 @@ func watchPhase(tool string, lines []string, state string) (string, string) {
 			return "error", "error on screen"
 		}
 	}
+	if state == "background" {
+		// Claude turn ended with work still running in the background: shown
+		// as running, never as finished.
+		if work := claudeBackgroundWork(lines); work != "" {
+			return "background", work
+		}
+		return "background", "background work still running"
+	}
 	if state == "busy" {
 		return "working", ""
 	}

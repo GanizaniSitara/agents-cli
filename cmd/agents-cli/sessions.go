@@ -364,7 +364,10 @@ func firstNonEmpty(a ...string) string {
 var (
 	// Claude: "✢ Misting… (10s · ↓ 550 tokens)" / "esc to interrupt"; Codex:
 	// "Working (4m 43s • esc to interrupt)"; braille spinners elsewhere.
-	spinnerRe = regexp.MustCompile(`(?m)^\s*[\x{2800}-\x{28FF}]+\s|esc to interrupt|Esc to cancel|\(esc\)|^\s*Working \(\d|\(\d+[smh][\d\w ]* · |^\s*…\s*\(`)
+	// Hook spinners read "(running PreToolUse hook · 4m 6s · ...)": the time
+	// does not sit straight after the bracket, so they need their own arm —
+	// without the "esc to interrupt" footer they matched nothing at all.
+	spinnerRe = regexp.MustCompile(`(?m)^\s*[\x{2800}-\x{28FF}]+\s|esc to interrupt|Esc to cancel|\(esc\)|^\s*Working \(\d|\(\d+[smh][\d\w ]* · |\(running [^()\n]*· |^\s*…\s*\(`)
 	promptRe  = regexp.MustCompile(`(?i)\(y/n\)|\[y/n\]|Yes, |Do you want|Do you trust|Allow |(?:^|[^-])\bApprove\b|press enter to confirm|enter Confirm|❯ 1\.|› 1\.|\? for shortcuts.*\n.*\b1\. `)
 	// A bare input prompt, or a TUI's empty-input placeholder.
 	brailleOnlyRe = regexp.MustCompile(`^[\s\x{2800}-\x{28FF}]+$`)

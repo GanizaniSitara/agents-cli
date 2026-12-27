@@ -78,7 +78,7 @@ func (t watchTheme) rowColour(phase string) uintptr {
 		hex = t.Idle
 	case "waiting", "question", "review":
 		hex = t.Waiting
-	case "working", "active":
+	case "working", "active", "background":
 		hex = t.Working
 	case "finished":
 		hex = t.Finished
