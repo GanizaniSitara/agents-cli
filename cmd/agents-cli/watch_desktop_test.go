@@ -185,3 +185,29 @@ func TestWatchRowDesktopOmitsUnknownDesktop(t *testing.T) {
 		}
 	}
 }
+
+func TestWatchDesktopFromCloakNeedsNoExplorer(t *testing.T) {
+	one, two, three := watchDesktop{"one", "Desktop 1"}, watchDesktop{"two", "Desktop 2"}, watchDesktop{"three", "Desktop 3"}
+	pair := []watchDesktop{one, two}
+	for _, tc := range []struct {
+		name     string
+		cloaked  uint32
+		current  string
+		desktops []watchDesktop
+		want     watchDesktop
+	}{
+		{"shown here", 0, "one", pair, one},
+		{"shown here on the second desktop", 0, "two", pair, two},
+		{"hidden, so on the other of two", 2, "one", pair, two},
+		{"hidden, seen from the second", 2, "two", pair, one},
+		{"shown here, three desktops", 0, "two", []watchDesktop{one, two, three}, two},
+		{"hidden, three desktops is ambiguous", 2, "one", []watchDesktop{one, two, three}, watchDesktop{}},
+		{"cloaked by its app says nothing", 1, "one", pair, watchDesktop{}},
+		{"current desktop unknown", 0, "", pair, watchDesktop{}},
+		{"current desktop not listed", 2, "gone", pair, watchDesktop{}},
+	} {
+		if id, name := watchDesktopFromCloak(tc.cloaked, tc.current, tc.desktops); id != tc.want.ID || name != tc.want.Name {
+			t.Errorf("%s: got %q %q, want %+v", tc.name, id, name, tc.want)
+		}
+	}
+}
