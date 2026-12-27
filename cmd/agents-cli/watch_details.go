@@ -211,13 +211,15 @@ func watchPhase(tool string, lines []string, state string) (string, string) {
 			return "error", "error on screen"
 		}
 	}
-	if state == "background" {
-		// Claude turn ended with work still running in the background: shown
-		// as running, never as finished.
-		if work := claudeBackgroundWork(lines); work != "" {
+	if tool == "claude" && state == "idle" {
+		// A turn that ended with work still running in the background is not
+		// a stop: the session resumes by itself. The state stays "idle" (its
+		// callers read it as "the composer can take input"); only the watcher
+		// phase marks it. A final message that asks the owner a question or
+		// carries the OWNER: marker keeps the normal stop path so it alerts.
+		if work := claudeBackgroundWork(lines); work != "" && !feedAsk(lines) && !feedOwnerMarker(lines) {
 			return "background", work
 		}
-		return "background", "background work still running"
 	}
 	if state == "busy" {
 		return "working", ""

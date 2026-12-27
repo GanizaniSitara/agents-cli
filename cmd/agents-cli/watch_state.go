@@ -184,7 +184,7 @@ func (w *watchTracker) observe(s watchSample, now time.Time) (notify bool) {
 		e.Candidate = time.Time{}
 		return notify
 	}
-	if s.State == "busy" || s.State == "background" {
+	if s.State == "busy" || s.Phase == "background" {
 		// Background work still counts as running: not a stop, no alert. It
 		// sets Busy so a later genuine idle still notifies like any finish.
 		if e.Stopped {
@@ -288,7 +288,7 @@ func watchPanelGroup(s watchSample) int {
 	if s.Phase == "finished" {
 		return 2
 	}
-	if s.State == "busy" || s.State == "background" || s.Phase == "working" || s.Phase == "background" {
+	if s.State == "busy" || s.Phase == "working" || s.Phase == "background" {
 		return 3
 	}
 	return 4 // idle/check and unavailable belong below confirmed states
