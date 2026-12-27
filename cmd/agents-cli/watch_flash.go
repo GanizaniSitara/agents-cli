@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"runtime"
+	"time"
 )
 
 // Polling must not restart a flash that Windows stopped when read. Start only
@@ -104,6 +105,28 @@ func watchQueueShellUpdate(ch chan watchShellUpdate, update watchShellUpdate) {
 	}
 }
 
+// watchTrayIcon keeps trying to add the icon while Explorer has no taskbar, and
+// adds it again when Explorer restarted and no longer knows it.
+type watchTrayIcon struct {
+	update  func(count int, op uintptr) bool
+	count   int
+	present bool
+}
+
+func (i *watchTrayIcon) set(count int) {
+	i.count = count
+	if i.present && i.update(count, 1) {
+		return
+	}
+	i.present = i.update(count, 0)
+}
+
+func (i *watchTrayIcon) retry() {
+	if !i.present {
+		i.present = i.update(i.count, 0)
+	}
+}
+
 // runWatchShellWorker applies Explorer shell side-effects (FlashWindowEx,
 // ITaskbarList3 COM, and Shell_NotifyIconW tooltip/cleanup) on its own locked
 // OS thread so slow Explorer RPC/COM calls never freeze panel input or exit.
@@ -111,6 +134,10 @@ func runWatchShellWorker(ctx context.Context, updates <-chan watchShellUpdate, t
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer tray.update(0, 2)
+	icon := watchTrayIcon{update: tray.update}
+	icon.retry()
+	retry := time.NewTicker(5 * time.Second)
+	defer retry.Stop()
 	taskbar, releaseTaskbar := openWatchTaskbar()
 	defer releaseTaskbar()
 	flashes := watchFlashController{}
@@ -125,8 +152,10 @@ func runWatchShellWorker(ctx context.Context, updates <-chan watchShellUpdate, t
 			flashes.apply(u.flashes, watchFlash)
 			taskbarSignals.apply(u.taskbar, taskbar.set)
 			if u.updateTray {
-				tray.update(u.stoppedCount, 1)
+				icon.set(u.stoppedCount)
 			}
+		case <-retry.C:
+			icon.retry()
 		}
 	}
 }

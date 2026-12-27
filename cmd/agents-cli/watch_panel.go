@@ -1372,9 +1372,8 @@ func watchPanel(a *watchApp) error {
 		icon, _, _ = watchUser.NewProc("LoadIconW").Call(0, 32512)
 	}
 	tray = watchTrayData{HWND: hwnd, ID: 1, Callback: 0x8001, Icon: icon}
-	if !tray.update(0, 0) {
-		return fmt.Errorf("cannot create watcher tray icon")
-	}
+	// Explorer owns the tray. The panel works without it, so a hung or missing
+	// Explorer must not stop the watcher; the shell worker adds the icon.
 	shellCtx, cancelShell := context.WithCancel(context.Background())
 	shellDone := make(chan struct{})
 	go func() {
