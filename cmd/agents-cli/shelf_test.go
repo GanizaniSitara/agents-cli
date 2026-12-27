@@ -309,7 +309,7 @@ func TestShelfNativeSearchAndCloseWithoutFocusChange(t *testing.T) {
 	}
 	foreground, _, _ := watchUser.NewProc("GetForegroundWindow").Call()
 	focusSamples := startFocusSampler()
-	defer focusSamples.stopAndPIDs()
+	defer focusSamples.stopAndSamples()
 	done := make(chan struct{})
 	pollerFailed := make(chan string, 1)
 	go func() {
