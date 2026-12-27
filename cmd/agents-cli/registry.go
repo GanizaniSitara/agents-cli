@@ -189,7 +189,12 @@ func callerSessionID(m procMap) string {
 }
 
 // Serialize local file updates across processes with a bounded wait. Windows
-// releases the byte-range lock when the handle closes, including on exit.
+// releases the byte-range lock when the handle closes, including on exit, so
+// the bound only guards against a live holder wedged inside fn. It must stay
+// well above the time concurrent appenders actually hold the lock: a 250ms
+// bound expired under modest same-process contention (byte-range locks are
+// per-handle, so goroutines in one process contend too), failing audit appends
+// with ERROR_LOCK_VIOLATION.
 func withFileLock(path string, fn func() error) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
@@ -200,7 +205,7 @@ func withFileLock(path string, fn func() error) error {
 	}
 	defer lock.Close()
 	var overlap windows.Overlapped
-	deadline := time.Now().Add(250 * time.Millisecond)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		err = windows.LockFileEx(windows.Handle(lock.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &overlap)
 		if err == nil {
