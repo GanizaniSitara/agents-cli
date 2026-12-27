@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 // The feed is the watcher's events.jsonl: one line per session transition
@@ -418,6 +420,22 @@ func feedWait(ctx context.Context, path string, filter feedFilter, after time.Ti
 	return events, matched, err
 }
 
+// openFeedReadShared opens the feed for reading with delete sharing, so the
+// writer's rotation rename cannot fail with ERROR_SHARING_VIOLATION while a
+// follower happens to hold the file open mid-poll. os.Open does not request
+// FILE_SHARE_DELETE, which made rotation intermittently fail under load.
+func openFeedReadShared(path string) (*os.File, error) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(h), path), nil
+}
+
 // feedFollow calls fn for every complete line appended after it starts (or
 // every line, fromStart), until fn returns true or ctx ends. A shrinking file
 // means the watcher rotated it.
@@ -440,7 +458,7 @@ func feedFollow(ctx context.Context, path string, fromStart bool, fn func([]byte
 			offset, partial = 0, nil
 		}
 		if err == nil && info.Size() > offset {
-			if f, err := os.Open(path); err == nil {
+			if f, err := openFeedReadShared(path); err == nil {
 				if _, err = f.Seek(offset, io.SeekStart); err == nil {
 					b, _ := io.ReadAll(f)
 					offset += int64(len(b))
