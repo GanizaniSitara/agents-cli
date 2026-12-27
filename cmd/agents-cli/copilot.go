@@ -22,7 +22,7 @@ func copilotState(lines []string) string {
 	if copilotMenu(tail) {
 		return "prompt"
 	}
-	if strings.Contains(footer, "esc interrupt") || strings.Contains(footer, "esc to interrupt") {
+	if strings.Contains(footer, "esc interrupt") || strings.Contains(footer, "esc to interrupt") || strings.Contains(footer, "ctrl+c interrupt") {
 		return "busy"
 	}
 	if agents := watchAgentDetails("copilot", tail); agents.Running != nil && *agents.Running > 0 {

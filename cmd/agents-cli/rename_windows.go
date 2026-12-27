@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"strconv"
-	"time"
 )
 
 func cmdRename(args []string) error {
@@ -56,10 +55,10 @@ func cmdRename(args []string) error {
 			return err
 		}
 		if err := helperErr(out); err != nil {
+			if err.Error() == watchRenameBusy || err.Error() == watchRenameDraft {
+				return errors.New("Session is busy or has a draft. Direct rename was not queued.")
+			}
 			return err
-		}
-		if err := watchSaveName(dir, sample, watchNameRecord{Name: action.Name}); err != nil {
-			return fmt.Errorf("session and window renamed, saving watcher name: %w", err)
 		}
 		emit(map[string]any{"renamed": true, "pid": sample.PID, "tool": sample.Tool, "name": action.Name})
 		return nil
@@ -80,10 +79,6 @@ func (a *watchApp) queueSelfRename(s watchSample, action watchSessionAction) boo
 		return false
 	}
 	review := watchNameReview{Action: "accept", FromSelf: true, Dir: a.dir, Sample: s, Name: action.Name, Conversation: action.Conversation, RenameSession: watchHarnessRenameSupported(s.Tool)}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-		defer cancel()
-		_ = watchFinishRename(ctx, exe, review)
-	}()
+	watcherRenames.enqueue(context.Background(), exe, review, watchFinishRename)
 	return true
 }

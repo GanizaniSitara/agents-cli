@@ -58,6 +58,10 @@ func vibeQuestionWait(lines []string) bool {
 // Return empty when the frame is absent and let the shared heuristic handle
 // startup logos and standalone permission dialogs.
 func vibeState(lines []string) string {
+	return vibeInputState(lines, false)
+}
+
+func vibeInputState(lines []string, stagedRename bool) string {
 	if vibeQuestionWait(lines) {
 		return "prompt"
 	}
@@ -89,7 +93,7 @@ func vibeState(lines []string) string {
 			return "busy"
 		}
 	}
-	if draft != "" {
+	if draft != "" && !stagedRename {
 		return "prompt"
 	}
 	return "idle"

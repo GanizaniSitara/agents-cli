@@ -23,6 +23,7 @@ import (
 // ---- parent side: run the hidden helper -----------------------------------
 
 type peekResult struct {
+	ComposerDim      bool `json:"composer_dim,omitempty"`
 	accessDenied     bool
 	ComposerStartRow int      `json:"composer_start_row,omitempty"` // one-based; zero means unverified
 	CursorRow        int      `json:"cursor_row,omitempty"`         // one-based; zero means outside window
@@ -369,6 +370,10 @@ func doPeekProgress(pid uint32, above int, progress func(string) error) *peekRes
 		r.accessDenied = errors.Is(err, windows.ERROR_ACCESS_DENIED)
 		return r
 	}
+	return peekAttached(above, step, r)
+}
+
+func peekAttached(above int, step func(string) bool, r *peekResult) *peekResult {
 	title := make([]uint16, 1024)
 	if !step("read.title") {
 		return r
@@ -435,9 +440,26 @@ func doPeekProgress(pid uint32, above int, progress func(string) error) *peekRes
 		prefix := strings.TrimRight(r.CursorPrefix, " ")
 		if cx > 0 && (prefix == "❯" || prefix == "❯\u00a0" || prefix == ">" || prefix == ">\u00a0") {
 			r.ComposerStartRow = r.CursorRow
+			r.ComposerDim = dimComposerText(cells[cy*width+cx : (cy+1)*width])
 		}
 	}
 	return r
+}
+
+// Windows conhost reports Claude's grey suggestion as dark grey (8).
+// Ignore padding, but require the whole visible text to have that colour.
+func dimComposerText(cells []consoleCell) bool {
+	seen := false
+	for _, cell := range cells {
+		if cell.char == 0 || cell.char == ' ' || cell.char == '\u00a0' {
+			continue
+		}
+		if cell.attributes&0xff != 8 {
+			return false
+		}
+		seen = true
+	}
+	return seen
 }
 
 // Win32 CHAR_INFO is one UTF-16 code unit and one attribute word per cell.
