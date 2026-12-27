@@ -1249,19 +1249,15 @@ func watchPanel(a *watchApp) error {
 					watchText(dc, watchRowDescription(row.Sample), 12, descriptionTop, 328, descriptionTop+18)
 					watchGDI.NewProc("SelectObject").Call(dc, font)
 					watchGDI.NewProc("SetTextColor").Call(dc, metadata)
-					meta := firstNonEmpty(row.Sample.Desktop, "Desktop ?")
+					meta := watchRowDesktop(row.Sample, currentDesktop, settings.DisableForeground)
 					if pending := a.shelfPending.Load(); pending != nil && (*pending)[watchNameKey(row.Sample)] {
 						meta = "shelving pending"
 					}
-					if !watchDesktopSelectable(row.Sample.DesktopID, currentDesktop) {
-						if settings.DisableForeground {
-							meta += " (view only)"
-						} else {
-							meta += " (go to)"
-						}
+					if meta != "" {
+						meta += " | "
 					}
 					metadataTop := top + int32(panelRowHeight(frame.Compact)) - 16
-					watchText(dc, meta+" | "+watchRowActivity(row.Sample), 12, metadataTop, 270, metadataTop+17)
+					watchText(dc, meta+watchRowActivity(row.Sample), 12, metadataTop, 270, metadataTop+17)
 					watchText(dc, row.Sample.displayTool(), 276, metadataTop, 328, metadataTop+17)
 					if !frame.Compact && shortcutProblem == "" && watchShortcutModifiers(settings.Shortcuts) != 0 {
 						watchText(dc, watchShortcutDigit(i), 337, top+2, 358, top+20)

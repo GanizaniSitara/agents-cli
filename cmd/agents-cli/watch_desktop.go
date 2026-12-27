@@ -166,6 +166,22 @@ func watchDesktopPullNeeded(sample, current string) bool {
 	return sample != "" && current != "" && sample != current
 }
 
+// watchRowDesktop is the desktop part of a row's small line. It is empty while
+// the desktop is unknown (Explorer not answering, no earlier result to keep),
+// and only a row known to be on another desktop gets a suffix.
+func watchRowDesktop(s watchSample, current string, viewOnly bool) string {
+	if s.DesktopID == "" {
+		return ""
+	}
+	if !watchDesktopPullNeeded(s.DesktopID, current) {
+		return s.Desktop
+	}
+	if viewOnly {
+		return s.Desktop + " (view only)"
+	}
+	return s.Desktop + " (go to)"
+}
+
 // watchPullAndForeground runs the explicit-selection sequence: an other-desktop
 // window is moved to the current desktop first, then foregrounded. It reports
 // whether the window was pulled and whether activation proceeded at all.

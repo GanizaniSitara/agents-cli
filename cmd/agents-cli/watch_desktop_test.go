@@ -162,3 +162,26 @@ func TestWatchVerifiedCurrentDesktop(t *testing.T) {
 		}
 	}
 }
+
+func TestWatchRowDesktopOmitsUnknownDesktop(t *testing.T) {
+	known := func(id, name string) watchSample { return watchSample{DesktopID: id, Desktop: name} }
+	for _, tc := range []struct {
+		name     string
+		sample   watchSample
+		current  string
+		viewOnly bool
+		want     string
+	}{
+		{"current desktop", known("one", "Desktop 1"), "one", false, "Desktop 1"},
+		{"other desktop", known("two", "Desktop 2"), "one", false, "Desktop 2 (go to)"},
+		{"other desktop, view only", known("two", "Desktop 2"), "one", true, "Desktop 2 (view only)"},
+		{"current desktop unknown", known("one", "Desktop 1"), "", false, "Desktop 1"},
+		{"lookup skipped", known("", ""), "one", false, ""},
+		{"lookup failed", known("", "Desktop unknown"), "one", false, ""},
+		{"nothing known", known("", ""), "", true, ""},
+	} {
+		if got := watchRowDesktop(tc.sample, tc.current, tc.viewOnly); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
