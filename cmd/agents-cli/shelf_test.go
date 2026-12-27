@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 	"unsafe"
@@ -264,6 +265,37 @@ func TestWatchRowMenuParkUnparkNative(t *testing.T) {
 	}
 }
 
+var (
+	ownShelfEnumOnce  sync.Once
+	ownShelfEnumCb    uintptr
+	ownShelfEnumFound uintptr
+)
+
+// findOwnShelfDialog returns this process's AgentsCLIShelf dialog window.
+// FindWindowW returns the first top-level match, which can be another
+// process's topmost shelf (the running watcher or a concurrent test suite),
+// leaving the poller blind to its own dialog; enumerate and filter by class
+// and own PID instead.
+func findOwnShelfDialog() uintptr {
+	ownShelfEnumOnce.Do(func() {
+		ownShelfEnumCb = syscall.NewCallback(func(h, lp uintptr) uintptr {
+			if watchWindowPID(h) != uint32(os.Getpid()) {
+				return 1
+			}
+			var class [64]uint16
+			watchUser.NewProc("GetClassNameW").Call(h, uintptr(unsafe.Pointer(&class[0])), uintptr(len(class)))
+			if windows.UTF16ToString(class[:]) == "AgentsCLIShelf" {
+				ownShelfEnumFound = h
+				return 0
+			}
+			return 1
+		})
+	})
+	ownShelfEnumFound = 0
+	watchUser.NewProc("EnumWindows").Call(ownShelfEnumCb, 0)
+	return ownShelfEnumFound
+}
+
 func TestShelfNativeSearchAndCloseWithoutFocusChange(t *testing.T) {
 	dir := t.TempDir()
 	if err := shelfUpdate(dir, func(entries *[]shelfEntry) error {
@@ -276,13 +308,16 @@ func TestShelfNativeSearchAndCloseWithoutFocusChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	foreground, _, _ := watchUser.NewProc("GetForegroundWindow").Call()
+	focusSamples := startFocusSampler()
+	defer focusSamples.stopAndPIDs()
 	done := make(chan struct{})
+	pollerFailed := make(chan string, 1)
 	go func() {
 		defer close(done)
 		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
-			h, _, _ := watchUser.NewProc("FindWindowW").Call(uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("AgentsCLIShelf"))), 0)
-			if h != 0 && watchWindowPID(h) == uint32(os.Getpid()) && watchDialogItem(h, 3) != 0 {
+			h := findOwnShelfDialog()
+			if h != 0 && watchDialogItem(h, 3) != 0 {
 				list := watchDialogItem(h, 11)
 				count, _, _ := watchUser.NewProc("SendMessageW").Call(list, 0x18b, 0, 0)
 				if count != 25 {
@@ -311,16 +346,28 @@ func TestShelfNativeSearchAndCloseWithoutFocusChange(t *testing.T) {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
+		// Never leave the dialog pumping: a poller that cannot find its own
+		// window must still close it and report, not hang the suite until the
+		// go test timeout. The main goroutine reports the failure so a test
+		// that already ended cannot panic on a late log call.
+		if h := findOwnShelfDialog(); h != 0 {
+			watchUser.NewProc("PostMessageW").Call(h, 0x111, 2, 0)
+		}
+		pollerFailed <- "shelf dialog did not appear within 3s"
 	}()
 	if err := watchShelfDialog(dir, false); err != nil {
 		t.Fatal(err)
 	}
 	<-done
-	after, _, _ := watchUser.NewProc("GetForegroundWindow").Call()
-	if after != foreground {
-		t.Fatal("hidden validation stole focus")
+	select {
+	case msg := <-pollerFailed:
+		t.Error(msg)
+	default:
 	}
+	after, _, _ := watchUser.NewProc("GetForegroundWindow").Call()
+	checkFocusUnstolen(t, focusSamples, foreground, after)
 }
+
 func TestShelfRemoveOnlySelectedEntry(t *testing.T) {
 	dir := t.TempDir()
 	err := shelfUpdate(dir, func(entries *[]shelfEntry) error {
