@@ -84,6 +84,11 @@ func claudeState(lines []string) string {
 	if !present && promptRe.MatchString(joined) && claudeChoice.MatchString(joined) {
 		return "prompt"
 	}
+	// A queued draft can repaint alongside the previous done footer while
+	// the current spinner still offers its interrupt control.
+	if present && composer.draft != "" && strings.Contains(joined, "esc to interrupt") {
+		return "busy"
+	}
 	for i := len(signals) - 1; i >= 0; i-- {
 		line := strings.TrimSpace(signals[i])
 		if strings.HasPrefix(line, "✻ ") && claudeDoneLineRe.MatchString(line) {
