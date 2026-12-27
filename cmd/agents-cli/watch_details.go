@@ -217,6 +217,9 @@ func watchPhase(tool string, lines []string, state string) (string, string) {
 	if tool == "claude" && state == "idle" {
 		if composer, ok := screenComposer(tool, tail); ok {
 			output := trimBlankTail(tail[:composer.start])
+			for len(output) > 0 && claudeCompactNotice.MatchString(output[len(output)-1]) {
+				output = trimBlankTail(output[:len(output)-1])
+			}
 			if len(output) > 0 {
 				last := strings.TrimSpace(output[len(output)-1])
 				if strings.HasPrefix(last, "✻ ") && claudeDoneLineRe.MatchString(last) && !feedAsk(lines) && !feedOwnerMarker(lines) {

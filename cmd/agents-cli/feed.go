@@ -83,6 +83,7 @@ func feedLast(lines []string) []string {
 func feedFooter(line string) bool {
 	r := []rune(line)
 	return len(r) > 0 && (r[0] == '─' || r[0] == '━') || // labelled composer rule
+		claudeCompactNotice.MatchString(line) ||
 		line == ">" || strings.HasPrefix(line, "> ") || // composer, possibly with a draft
 		strings.HasPrefix(line, "⏵") || strings.HasPrefix(line, "⏸") || strings.Contains(line, "shift+tab") ||
 		strings.HasPrefix(line, "✻ ") && strings.Contains(line, " for ") || // "✻ Worked for 11m 34s · done 18:29"
