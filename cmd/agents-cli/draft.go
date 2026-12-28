@@ -102,6 +102,21 @@ func withoutCodexDraft(lines []string) []string {
 	return lines
 }
 
+// guardScreenDraft also uses the caret and text colour, which plain lines lack.
+func guardScreenDraft(tool string, r *peekResult) error {
+	if tool == "claude" && claudeSuggestionOnly(r) {
+		return nil
+	}
+	return guardComposerDraft(tool, r.Lines)
+}
+
+// Claude's suggested next message is wholly grey with the caret before it, and
+// disappears when input arrives. Anything else in the composer is a draft.
+func claudeSuggestionOnly(r *peekResult) bool {
+	draft, row, ok := claudeRenameFrame(r.Lines)
+	return ok && draft != "" && row == r.ComposerStartRow && r.ComposerDim && !strings.Contains(draft, "\n")
+}
+
 func guardComposerDraft(tool string, lines []string) error {
 	composer, ok := screenComposer(tool, lines)
 	if ok && composer.draft != "" {

@@ -216,7 +216,7 @@ func deliverInject(audit *sendAudit, s *Session, text string, enter, force bool)
 	if err != nil {
 		return err
 	}
-	if err = guardComposerDraft(s.Tool, screen.Lines); err != nil {
+	if err = guardScreenDraft(s.Tool, screen); err != nil {
 		return err
 	}
 	send := inject

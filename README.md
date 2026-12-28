@@ -311,7 +311,8 @@ typing. Watch-mode polling creates no send audit events.
 For generic console sends (including Claude), an explicit `send` with Enter
 performs bounded screen checks to verify delivery even when polling is muted.
 It does not change the mute setting or emit the screen contents. An explicit console send checks for an existing draft before pasting, including
-when polling is muted.
+when polling is muted. Claude's grey suggested message is not a draft: a send
+replaces it. Text someone typed still blocks the send.
 
 ### Event feed
 
