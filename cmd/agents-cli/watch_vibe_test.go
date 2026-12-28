@@ -172,3 +172,21 @@ func TestVibeEveryModeRule(t *testing.T) {
 		}
 	}
 }
+
+// Captured live 2026-12-28: a finished turn with a half-erased hint read as a draft.
+func TestVibeErasedQuestionHint(t *testing.T) {
+	screen := func(input, below string) []string {
+		return []string{"  All done.", "", "", "──────────────── Mistral 5 Flash (Preview)[max] · auto approve ─", input, below,
+			" ─                                          ────────────────", "─:\\work            usage █▎     20% · ctx ██▊    184k/400─"}
+	}
+	for _, below := range []string{"                         i  t   E       l         c", "  ↑↓/jk navigate  Enter select  Esc cancel"} {
+		if got := guessState("vibe", screen(">", below)); got != "idle" {
+			t.Errorf("remnant %q -> %s", below, got)
+		}
+	}
+	for _, typed := range []string{"  second line", "  c", "  Enter the city"} {
+		if c, ok := screenComposer("vibe", screen(">", typed)); !ok || c.draft == "" {
+			t.Errorf("typed text %q was discarded", typed)
+		}
+	}
+}
