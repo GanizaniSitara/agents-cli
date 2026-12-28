@@ -132,3 +132,26 @@ func TestVibeStaleQuestionHint(t *testing.T) {
 		t.Errorf("open question -> %s", got)
 	}
 }
+
+// Captured live 2026-12-28: partial redraws break the composer's bottom border.
+func TestVibeBrokenComposerBorder(t *testing.T) {
+	const rule = "───────────────────────────────────────── Mistral 5 Flash (Preview)[max] · auto approve ─"
+	const broken = "──    ─    ─  ─     ─    ─  ─         ──── ──────────────────────"
+	footer := []string{"", broken, " › Main conversation", "~          usage █▎     19% · ctx ████▉         0"}
+	draft := append([]string{"□ Read 1 file, thought", "", rule, "> start the machines as well"}, footer...)
+	if got := guessState("vibe", draft); got != "prompt" {
+		t.Errorf("unsent draft with broken border -> %s", got)
+	}
+	if c, ok := screenComposer("vibe", draft); !ok || c.draft != "start the machines as well" {
+		t.Errorf("draft with broken border: %q %v", c.draft, ok)
+	}
+	// Queued messages above the rule are already sent, not a draft.
+	queued := append([]string{"────────────────────────", "> first queued message", "> second queued message", "",
+		"⣠  Generating… (9m53s Esc to interrupt · Enter to steer)", rule, ">"}, footer...)
+	if c, ok := screenComposer("vibe", queued); !ok || c.draft != "" {
+		t.Errorf("queued messages read as a draft: %q %v", c.draft, ok)
+	}
+	if got := guessState("vibe", queued); got != "busy" {
+		t.Errorf("running turn with queued messages -> %s", got)
+	}
+}
