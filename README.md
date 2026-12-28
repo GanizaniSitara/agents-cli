@@ -320,7 +320,7 @@ The watcher appends one line to `events.jsonl` in its state directory each time
 a session changes state, so other agents can react without reading screens:
 
 ```json
-{"time":"2026-12-10T16:02:11.402Z","event":"stopped","pid":1183128,"name":"OP-345","ticket":"OP-345","tool":"claude","state":"idle","phase":"finished","waiting_on":"idle / check","owner":true}
+{"time":"2026-12-10T16:02:11.402Z","event":"stopped","pid":1183128,"name":"PROJ-17","ticket":"PROJ-17","tool":"claude","state":"idle","phase":"finished","waiting_on":"idle / check","owner":true}
 ```
 
 `event` is `stopped` (finished, asking a question or waiting at a prompt),
@@ -333,7 +333,7 @@ the `event` field existed are read as `stopped`.
 ```
 agents-cli feed --since 1h                         # recent transitions (JSON)
 agents-cli feed --follow --event stopped           # stream, one JSON line each
-agents-cli feed wait --session OP-345 --event stopped --timeout 30m
+agents-cli feed wait --session PROJ-17 --event stopped --timeout 30m
 ```
 
 Filters work with every form: `--session REF` (a PID, or part of the name or
