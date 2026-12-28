@@ -85,6 +85,23 @@ func vibeComposerRule(lines []string) int {
 	return -1
 }
 
+// vibeComposer reads the input field below the mode rule. A partial redraw can
+// leave gaps in its bottom border, and queued messages above the rule look like
+// a framed prompt, so neither the shared frame scan nor its fallback is safe.
+func vibeComposer(lines []string) (composerRegion, bool) {
+	rule := vibeComposerRule(lines)
+	if rule < 0 {
+		return composerRegion{}, false
+	}
+	for i := rule + 2; i < len(lines); i++ {
+		if text := strings.TrimSpace(lines[i]); text != "" && strings.Trim(text, "─ ") == "" {
+			draft, ok := composerText("vibe", lines[rule+1:i], true)
+			return composerRegion{rule, i + 1, draft}, ok
+		}
+	}
+	return composerRegion{}, false
+}
+
 // After an answer, Vibe can leave the question box's key hint on screen below
 // the restored composer. Blank it there, keeping row positions, so it reads as
 // neither an open question nor a typed draft.
@@ -119,30 +136,19 @@ func vibeInputState(lines []string, stagedRename bool) string {
 	if copilotMenu(lines) {
 		return "prompt"
 	}
-	// The status row directly above a visible composer is live, even when a
-	// partial redraw has broken the frame below it.
-	if rule := vibeComposerRule(lines); rule >= 0 && vibeWorkingAbove(lines, rule) {
-		return "busy"
-	}
-	normalized := append([]string(nil), trimBlankTail(lines)...)
-	top := -1
-	for i, line := range normalized {
-		if vibeModeRule(line) {
-			normalized[i] = "────────"
-			top = i
-		}
-	}
-	if top < 0 {
+	rule := vibeComposerRule(lines)
+	if rule < 0 {
 		return ""
 	}
-	draft, ok := copilotComposer(normalized)
+	// The status row directly above a visible composer is live.
+	if vibeWorkingAbove(lines, rule) {
+		return "busy"
+	}
+	composer, ok := screenComposer("vibe", lines)
 	if !ok {
 		return ""
 	}
-	if vibeWorkingAbove(normalized, top) {
-		return "busy"
-	}
-	if draft != "" && !stagedRename {
+	if composer.draft != "" && !stagedRename {
 		return "prompt"
 	}
 	return "idle"
