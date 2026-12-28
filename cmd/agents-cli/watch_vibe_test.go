@@ -155,3 +155,20 @@ func TestVibeBrokenComposerBorder(t *testing.T) {
 		t.Errorf("running turn with queued messages -> %s", got)
 	}
 }
+
+// Captured live 2026-12-28: "smart approve" was not a known mode and the clock
+// glyph is not a spinner, so a turn waiting on its own background task read idle.
+func TestVibeEveryModeRule(t *testing.T) {
+	for _, mode := range []string{"ask", "accept edits", "smart approve", "smart-approve", "auto approve", "my reviewer"} {
+		foot := []string{"▶ 2/4 · Run focused tests                Cmd/Alt+\\ plan",
+			"──────────────────────── Mistral 5 Flash (Preview)[max] · " + mode + " ─", ">", "", "",
+			"────────────────────────────────────────────────", "~       usage █▎     20% · ctx ███▎   220k/400k"}
+		busy := append([]string{"◷ Waiting for 1 background task… (37m12s Esc/Ctrl+C to interrupt) · send a message to steer"}, foot...)
+		if got := guessState("vibe", busy); got != "busy" {
+			t.Errorf("%s: waiting on a background task -> %s", mode, got)
+		}
+		if got := guessState("vibe", append([]string{"Task complete."}, foot...)); got != "idle" {
+			t.Errorf("%s: finished turn -> %s", mode, got)
+		}
+	}
+}
