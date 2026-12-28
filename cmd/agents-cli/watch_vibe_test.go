@@ -84,3 +84,51 @@ func TestVibeGeneratingAutoApproveRule(t *testing.T) {
 		t.Fatalf("generating screen with auto-approve mode rule misread: %s", got)
 	}
 }
+
+// Captured live 2026-12-28: after a question is answered, Vibe can leave the
+// widget's key hint under the restored composer. The turn was running, but
+// the leftover hint reported it as waiting for over four hours.
+func TestVibeStaleQuestionHint(t *testing.T) {
+	const hint = "  ←→ questions  ↑↓/jk navigate  Enter select  Esc cancel"
+	const rule = "───────────────────────────────────────── Mistral 5 Flash (Preview)[max] · auto approve ─"
+	debris := []string{
+		" ─                                                      ────────────────────────────────",
+		"─:\\work                                              usage █▎     20% · ctx ██▊    184k/400─",
+		"                                                          ▍      2          █▍   229",
+	}
+	clean := []string{"────────────────────────────────────────────────────────", "~     usage █▎     20% · ctx ██▊    184k/400k"}
+	screen := func(status, input string, footer []string) []string {
+		return append([]string{"■ Ran 1 command, thinking", "", status, rule, input, hint}, footer...)
+	}
+	for name, footer := range map[string][]string{"debris": debris, "clean": clean, "hint last": nil} {
+		for _, status := range []string{"⠋  Running command… (6m26s Esc/Ctrl+C to interrupt)", "⠘⠉ Generating… (6m34s Esc/Ctrl+C to interrupt)"} {
+			lines := screen(status, ">", footer)
+			if got := guessState("vibe", lines); got != "busy" {
+				t.Errorf("%s: running turn with stale hint -> %s", name, got)
+			}
+			if c, ok := screenComposer("vibe", lines); ok && c.draft != "" {
+				t.Errorf("%s: stale hint read as a draft: %q", name, c.draft)
+			}
+			if lines[5] != hint {
+				t.Fatalf("%s: input lines were modified", name)
+			}
+		}
+		if got := guessState("vibe", screen("Task complete.", ">", footer)); got != "idle" {
+			t.Errorf("%s: finished turn with stale hint -> %s", name, got)
+		}
+	}
+	// Transcript wording must not outrank the live status row.
+	chatty := append([]string{"  Yes, that worked. Allow a minute for it to finish."}, screen("⠋  Running command… (9s Esc/Ctrl+C to interrupt)", ">", debris)...)
+	if got := guessState("vibe", chatty); got != "busy" {
+		t.Errorf("running turn with approval words in transcript -> %s", got)
+	}
+	// A typed draft must still be protected.
+	if c, ok := screenComposer("vibe", screen("Task complete.", "> keep this", clean)); !ok || c.draft != "keep this" {
+		t.Errorf("draft beside stale hint: %q %v", c.draft, ok)
+	}
+	// A real question replaces the composer, even if an old rule is still visible.
+	open := []string{rule, "⠈⠉ Working… (1m12s Esc/Ctrl+C to interrupt)", "│ Which one?", "│   1. First", hint}
+	if got := guessState("vibe", open); got != "prompt" {
+		t.Errorf("open question -> %s", got)
+	}
+}
