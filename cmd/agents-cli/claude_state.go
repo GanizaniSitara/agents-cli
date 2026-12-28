@@ -23,6 +23,10 @@ var (
 	claudeFooterWorkRe   = regexp.MustCompile(`^⏵[^·]*· (\d+ (?:shell|monitor)s?(?:, \d+ (?:shell|monitor)s?)*) ·`)
 )
 
+// A session low on context shows a right-aligned notice ("auto-compact next")
+// between the done line and the composer. It is not output.
+var claudeCompactNotice = regexp.MustCompile(`^\s*auto-compact next\s*$`)
+
 // claudeBackgroundWork returns the still-running marker of the latest turn,
 // e.g. "1 shell still running", or "" when the latest turn ended with nothing
 // left running. Only the newest done line counts; an older marker above a
