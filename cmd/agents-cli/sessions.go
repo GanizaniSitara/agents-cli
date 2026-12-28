@@ -376,7 +376,8 @@ var (
 	// The rule carries "approve" text that promptRe would misread as an
 	// approval dialog on screens where the composer frame is not cleanly
 	// readable, so rule lines are dropped before the shared heuristics run.
-	vibeModeRuleRe = regexp.MustCompile(`^[─━].*(?:accept edits|auto-approve|auto approve|smart-approve)`)
+	// Matched by shape as well as name: modes include "ask" and custom agents.
+	vibeModeRuleRe = regexp.MustCompile(`^[─━].*(?:accept edits|(?:auto|smart)[- ]approve)|^───.*\pL.*─$`)
 )
 
 // guessState reads the last screen lines. Spinner glyphs mean a turn is

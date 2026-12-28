@@ -67,8 +67,7 @@ func vibeWorkingAbove(lines []string, rule int) bool {
 }
 
 func vibeModeRule(line string) bool {
-	text := strings.TrimSpace(line)
-	return strings.HasPrefix(text, "─") && (strings.Contains(text, "accept edits") || strings.Contains(text, "auto-approve") || strings.Contains(text, "auto approve") || strings.Contains(text, "smart-approve"))
+	return vibeModeRuleRe.MatchString(strings.TrimSpace(line))
 }
 
 // vibeComposerRule finds the mode rule directly above a visible input prompt,
