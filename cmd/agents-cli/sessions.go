@@ -398,6 +398,7 @@ func guessState(tool string, lines []string) string {
 		return copilotState(lines)
 	}
 	if tool == "vibe" {
+		lines = withoutStaleVibeHint(lines)
 		if state := vibeState(lines); state != "" {
 			return state
 		}

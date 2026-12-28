@@ -14,6 +14,9 @@ type composerRegion struct {
 }
 
 func screenComposer(tool string, lines []string) (composerRegion, bool) {
+	if tool == "vibe" {
+		lines = withoutStaleVibeHint(lines)
+	}
 	tail := trimBlankTail(lines)
 	bottom := -1
 	for i := len(tail) - 1; i >= 0; i-- {
