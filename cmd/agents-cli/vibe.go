@@ -101,6 +101,30 @@ func vibeComposer(lines []string) (composerRegion, bool) {
 	return composerRegion{}, false
 }
 
+var vibeKeyHints = [][]rune{
+	[]rune("  ←→ questions  ↑↓/jk navigate  Enter select  Esc cancel"),
+	[]rune("  ↑↓/jk navigate  Enter select  Esc cancel"),
+}
+
+// A redraw may erase only some of the hint's letters. Whatever survives is
+// still in its original column, which typed text would not be.
+func vibeHintRemnant(line string) bool {
+	row := []rune(strings.TrimRight(line, " "))
+	if len(row) == 0 {
+		return false
+	}
+	for _, hint := range vibeKeyHints {
+		match := len(row) <= len(hint)
+		for i := 0; match && i < len(row); i++ {
+			match = row[i] == ' ' || row[i] == hint[i]
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
 // After an answer, Vibe can leave the question box's key hint on screen below
 // the restored composer. Blank it there, keeping row positions, so it reads as
 // neither an open question nor a typed draft.
@@ -111,8 +135,7 @@ func withoutStaleVibeHint(lines []string) []string {
 	}
 	out := append([]string(nil), lines...)
 	for i := rule + 2; i < len(out); i++ {
-		text := strings.TrimSpace(out[i])
-		if (strings.HasPrefix(text, "↑↓/jk navigate") || strings.HasPrefix(text, "←→ questions")) && strings.HasSuffix(text, "Esc cancel") {
+		if vibeHintRemnant(out[i]) {
 			out[i] = ""
 		}
 	}
