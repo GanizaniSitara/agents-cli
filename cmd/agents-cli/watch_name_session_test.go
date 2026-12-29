@@ -209,6 +209,27 @@ func TestWatchHarnessRenameTitleConfirmsOnTimeout(t *testing.T) {
 	}
 }
 
+func TestAgyRenameDecoratedTitle(t *testing.T) {
+	review := watchNameReview{Sample: watchSample{Session: Session{Tool: "agy", Title: "Old"}}}
+	if !review.acceptsRenameTitle("Antigravity CLI · Old") || review.acceptsRenameTitle("Antigravity CLI · Other") {
+		t.Fatal("review must match the original session title")
+	}
+	idle := []string{"────────", ">", "────────", "? for shortcuts"}
+	frame := &peekResult{Title: "Old", Lines: idle}
+	title, err := watchRenameHarness("agy", "New", func() error { return nil },
+		func() (*peekResult, error) { copied := *frame; return &copied, nil },
+		func(string) (bool, error) { frame.Title = "Antigravity CLI · New"; return true, nil },
+		func() error {
+			if frame.Title == "Old" {
+				return errors.New("command was not sent")
+			}
+			return nil
+		})
+	if err != nil || title != frame.Title {
+		t.Fatalf("native title confirmation: %q %v", title, err)
+	}
+}
+
 func TestWatchHarnessRenameCapability(t *testing.T) {
 	for _, tool := range []string{"agy", "claude", "copilot", "codex"} {
 		if !watchHarnessRenameSupported(tool) {
