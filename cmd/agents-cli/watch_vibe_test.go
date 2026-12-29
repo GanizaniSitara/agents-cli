@@ -59,6 +59,20 @@ func TestVibeQuestionWidgetWait(t *testing.T) {
 	}
 }
 
+func TestVibeGeneratingWithTodoOverModeRule(t *testing.T) {
+	lines := []string{
+		" ⢲1Generating… (5m59s Esc/Ctrl+C to interrupt)",
+		"▶─1/7 ·─Read data ─────────── Model · auto approve ─",
+		">                         Model",
+		"",
+		"──     ─       ──────────────────────",
+		"~                          usage 71%",
+	}
+	if got := guessState("vibe", lines); got != "busy" {
+		t.Fatalf("generating with a todo overlay: %s", got)
+	}
+}
+
 // Captured live 2026-12-20 (PID 797656): actively generating, but the mode
 // rule's spaced "auto approve" matched promptRe's Approve alternative (the
 // earlier fix only excluded hyphenated "auto-approve") and the screen

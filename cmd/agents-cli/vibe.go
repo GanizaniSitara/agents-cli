@@ -165,6 +165,15 @@ func vibeInputState(lines []string, stagedRename bool) string {
 	}
 	rule := vibeComposerRule(lines)
 	if rule < 0 {
+		// A todo can cover the start of the mode rule. Recognize the
+		// live spinner without trusting a damaged frame for input.
+		for i := len(lines) - 2; i > 0; i-- {
+			if strings.HasPrefix(strings.TrimSpace(lines[i]), "▶─") &&
+				strings.HasPrefix(strings.TrimSpace(lines[i+1]), ">") &&
+				strings.Contains(lines[i-1], "to interrupt") {
+				return "busy"
+			}
+		}
 		return ""
 	}
 	// The status row directly above a visible composer is live.
