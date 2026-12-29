@@ -25,6 +25,24 @@ const watchRenameBusy = "Rename queued until the session is idle."
 // until the owner sends or clears it.
 const watchRenameDraft = "Rename queued until the prompt is empty."
 
+// The harness is still in first-run startup; the dialog queues and retries
+// until its input loop is ready, instead of staging keys that can never be
+// verified.
+const watchRenameStarting = "Session is still starting. Rename queued until the prompt is ready."
+
+// renameQueuedError reports whether a rename failure means "not ready yet":
+// the caller queues and retries instead of reporting a failed rename.
+func renameQueuedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	switch err.Error() {
+	case watchRenameBusy, watchRenameDraft, watchRenameStarting:
+		return true
+	}
+	return false
+}
+
 // The conversation under review was replaced. watchFinishRename follows a
 // /clear into its successor; any other switch still needs a new review.
 const watchRenameConversation = "Claude conversation changed. Reopen Rename."
@@ -175,6 +193,9 @@ func watchRenameHarness(tool, name string, validate func() error, read func() (*
 	before, err := read()
 	if err != nil {
 		return "", err
+	}
+	if tool == "codex" && codexStartingScreen(before.Lines) {
+		return "", errors.New(watchRenameStarting)
 	}
 	if !renameInputReady(tool, before) {
 		if watchRenameState(tool, before.Lines) == "busy" {
@@ -331,6 +352,9 @@ func guardRenameSend(tool string, read func() (*peekResult, error), send func(st
 		if err != nil {
 			return false, err
 		}
+		if tool == "codex" && codexStartingScreen(fresh.Lines) {
+			return false, errors.New(watchRenameStarting)
+		}
 		if !renameInputReady(tool, fresh) {
 			return false, errors.New(watchRenameDraft)
 		}
@@ -423,12 +447,24 @@ func applyRename(review watchNameReview) (result error) {
 	if state == "busy" {
 		return errors.New(watchRenameBusy)
 	}
+	if s.Tool == "codex" && codexStartingScreen(before.Lines) {
+		return errors.New(watchRenameStarting)
+	}
 	staged := ""
 	defer func() {
-		if result != nil && staged != "" {
-			if cleanErr := cleanupRename(review, staged, validate, read, write); cleanErr != nil {
-				result = fmt.Errorf("%w; inspect the composer: %v", result, cleanErr)
-			}
+		if result == nil || staged == "" {
+			return
+		}
+		cleanErr := cleanupRename(review, staged, validate, read, write)
+		if cleanErr == nil {
+			return
+		}
+		result = fmt.Errorf("%w; inspect the composer: %v", result, cleanErr)
+		// The staged keys never verifiably reached the composer, so they may
+		// still be pending in the console input buffer, where a later Enter
+		// would submit them. Drop only events attributable to this staging.
+		if n, flushErr := flushStagedInput(in, staged); flushErr == nil && n > 0 {
+			result = fmt.Errorf("%w; discarded %d staged input event(s) pending in the console buffer", result, n)
 		}
 	}()
 	send := guardRenameSend(s.Tool, read, func(text string) (submitted bool, err error) {

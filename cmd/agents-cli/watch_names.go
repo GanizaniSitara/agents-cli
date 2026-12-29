@@ -353,7 +353,7 @@ func watchFinishRename(ctx context.Context, exe string, r watchNameReview) error
 				continue
 			}
 		}
-		if err.Error() != watchRenameBusy && err.Error() != watchRenameDraft {
+		if !renameQueuedError(err) {
 			watchRuntimeEvent(r.Dir, "name-apply-failed", err.Error(), 0)
 			return err
 		}

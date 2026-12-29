@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -95,6 +96,9 @@ func renameMenu(tool string, lines []string) bool {
 	if copilotMenu(lines) {
 		return true
 	}
+	if tool == "codex" && codexMenuScreen(lines) {
+		return true
+	}
 	// agy's quota picker keeps the model label below its navigation row.
 	tail := trimBlankTail(lines)
 	if tool == "agy" && len(tail) > 1 {
@@ -102,6 +106,47 @@ func renameMenu(tool string, lines []string) bool {
 		return len(nav) > 0 && strings.HasPrefix(strings.TrimSpace(nav[len(nav)-1]), "Keyboard:") && copilotMenu(nav)
 	}
 	return false
+}
+
+var codexMenuOptionRe = regexp.MustCompile(`^›\s*\d+[.)](\s|$)`)
+
+// codexMenuScreen reports whether the visible screen is a Codex selection
+// overlay, such as the first-run "Select Reasoning Level" menu. The highlighted
+// option row starts with the same › marker as the composer prompt, so without
+// this check a menu can be mistaken for a live composer. Numbered options are
+// already refused by screenComposer via selectedMasterChoice; this covers the
+// rename path explicitly, including non-numbered overlays.
+func codexMenuScreen(lines []string) bool {
+	for _, l := range trimBlankTail(lines) {
+		t := strings.TrimSpace(l)
+		if codexMenuOptionRe.MatchString(t) {
+			return true
+		}
+		if strings.HasPrefix(t, "Select Reasoning Level") || strings.Contains(t, "· s session ·") {
+			return true
+		}
+	}
+	return false
+}
+
+// codexStartingScreen reports whether Codex is still in first-run startup: the
+// banner is visible but the model footer row that every ready screen carries is
+// not. During startup the TUI can draw an idle-looking composer placeholder
+// while its input loop is not yet processing keys, so input staged against it
+// can never be verified on screen.
+func codexStartingScreen(lines []string) bool {
+	banner, footer := false, false
+	for _, l := range trimBlankTail(lines) {
+		t := strings.TrimSpace(l)
+		if strings.Contains(t, "OpenAI Codex (v") {
+			banner = true
+		}
+		lower := strings.ToLower(t)
+		if strings.HasPrefix(lower, "gpt-") || strings.Contains(t, "for shortcuts") || strings.Contains(lower, "esc to interrupt") {
+			footer = true
+		}
+	}
+	return banner && !footer
 }
 
 var errRenameChanged = errors.New("Rename input could not be verified. Inspect the composer; unrelated or partial text was left untouched.")

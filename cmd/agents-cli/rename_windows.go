@@ -55,8 +55,8 @@ func cmdRename(args []string) error {
 			return err
 		}
 		if err := helperErr(out); err != nil {
-			if err.Error() == watchRenameBusy || err.Error() == watchRenameDraft {
-				return errors.New("Session is busy or has a draft. Direct rename was not queued.")
+			if renameQueuedError(err) {
+				return errors.New("Session is busy, still starting, or has a draft. Direct rename was not queued.")
 			}
 			return err
 		}
