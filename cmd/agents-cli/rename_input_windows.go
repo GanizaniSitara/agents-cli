@@ -13,6 +13,13 @@ import (
 // A successfully applied predecessor is the only extra caption approved
 // after replacement. The usual self-request allowance is for the first turn.
 func (r watchNameReview) acceptsRenameTitle(title string) bool {
+	if r.Sample.Tool == "agy" {
+		const prefix = "Antigravity CLI · "
+		reviewed := strings.TrimPrefix(r.Sample.Title, prefix)
+		if reviewed != "" && reviewed == strings.TrimPrefix(title, prefix) {
+			return true
+		}
+	}
 	if r.PreviousTitle == "" {
 		return r.FromSelf || title == r.Sample.Title
 	}

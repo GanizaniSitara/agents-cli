@@ -227,7 +227,8 @@ func watchRenameHarness(tool, name string, validate func() error, read func() (*
 		if after.Title == name && before.Title != name {
 			return name, nil
 		}
-		if tool == "copilot" && after.Title == name+" - GitHub Copilot" && before.Title != after.Title {
+		if before.Title != after.Title && ((tool == "copilot" && after.Title == name+" - GitHub Copilot") ||
+			(tool == "agy" && after.Title == "Antigravity CLI · "+name)) {
 			return after.Title, nil
 		}
 		if watchHarnessRenameConfirmed(tool, name, after.Lines) && (submitted || !watchHarnessRenameConfirmed(tool, name, before.Lines)) {

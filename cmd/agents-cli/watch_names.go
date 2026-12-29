@@ -354,7 +354,8 @@ func watchFinishRename(ctx context.Context, exe string, r watchNameReview) error
 			}
 		}
 		if !renameQueuedError(err) {
-			watchRuntimeEvent(r.Dir, "name-apply-failed", err.Error(), 0)
+			stage := fmt.Sprintf("target_pid=%d tool=%s requested=%q: %s", r.Sample.PID, r.Sample.Tool, r.Name, err)
+			watchRuntimeEvent(r.Dir, "name-apply-failed", stage, 0)
 			return err
 		}
 		for {
