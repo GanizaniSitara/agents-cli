@@ -22,7 +22,7 @@ type Session struct {
 	PID               uint32 `json:"pid"`
 	AgentPID          uint32 `json:"agent_pid,omitempty"`
 	Tool              string `json:"tool"`
-	Variant           string `json:"variant,omitempty"` // codex | codex2
+	Variant           string `json:"variant,omitempty"` // profile label or WSL
 	Home              string `json:"home,omitempty"`    // CODEX_HOME for codex sessions
 	Exe               string `json:"exe,omitempty"`     // the agent's own binary
 	Kind              string `json:"kind"`              // window | bg
@@ -50,7 +50,8 @@ type discoverOpts struct {
 }
 
 func discover(opts discoverOpts) ([]Session, procMap, error) {
-	aliases := readCodexAliases()
+	aliases := readProfileAliases("codex")
+	vibeAliases := readProfileAliases("vibe")
 	procs, err := snapshot()
 	if err != nil {
 		return nil, nil, err
@@ -205,6 +206,10 @@ func discover(opts discoverOpts) ([]Session, procMap, error) {
 			continue
 		}
 		s.ReadOnly = s.ReadOnly || s.Tool == "other"
+		if s.Tool == "vibe" && s.AgentPID != 0 {
+			profile := envVar(s.AgentPID, "VIBE_HOME")
+			s.Variant = firstNonEmpty(vibeAliases[profileKey(profile)], "vibe")
+		}
 		markSelf(s, procs, selfRoot, selfSess)
 		if s.Tool == "codex" && s.NativeUnavailable == "" {
 			switch {
