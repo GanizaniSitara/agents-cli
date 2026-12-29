@@ -71,6 +71,15 @@ func TestVibeGeneratingWithTodoOverModeRule(t *testing.T) {
 	if got := guessState("vibe", lines); got != "busy" {
 		t.Fatalf("generating with a todo overlay: %s", got)
 	}
+	// The completed checklist survives into the next turn.
+	lines[1] = "☑─7/7 ·─All todos complete ─────────── Model · auto approve ─"
+	if got := guessState("vibe", lines); got != "busy" {
+		t.Fatalf("generating after checklist completion: %s", got)
+	}
+	lines[0] = "User input required…"
+	if got := guessState("vibe", lines); got != "prompt" {
+		t.Fatalf("waiting for an answer: %s", got)
+	}
 }
 
 // Captured live 2026-12-20 (PID 797656): actively generating, but the mode

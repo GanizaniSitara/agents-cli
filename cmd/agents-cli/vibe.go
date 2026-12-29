@@ -168,9 +168,8 @@ func vibeInputState(lines []string, stagedRename bool) string {
 		// A todo can cover the start of the mode rule. Recognize the
 		// live spinner without trusting a damaged frame for input.
 		for i := len(lines) - 2; i > 0; i-- {
-			if strings.HasPrefix(strings.TrimSpace(lines[i]), "▶─") &&
-				strings.HasPrefix(strings.TrimSpace(lines[i+1]), ">") &&
-				strings.Contains(lines[i-1], "to interrupt") {
+			if strings.HasPrefix(strings.TrimSpace(lines[i+1]), ">") &&
+				strings.Contains(lines[i-1], "Esc/Ctrl+C to interrupt") {
 				return "busy"
 			}
 		}
