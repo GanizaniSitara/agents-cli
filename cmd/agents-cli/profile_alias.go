@@ -13,8 +13,8 @@ func profileKey(path string) string {
 	return strings.ToLower(filepath.Clean(path))
 }
 
-func readCodexAliases() map[string]string {
-	raw, err := os.ReadFile(filepath.Join(dataDir(), "codex-profiles.json"))
+func readProfileAliases(tool string) map[string]string {
+	raw, err := os.ReadFile(filepath.Join(dataDir(), tool+"-profiles.json"))
 	var profiles map[string]string
 	if err != nil || json.Unmarshal(raw, &profiles) != nil {
 		return nil
@@ -29,7 +29,7 @@ func readCodexAliases() map[string]string {
 }
 
 func (s Session) displayTool() string {
-	if s.Tool == "codex" {
+	if s.Tool == "codex" || s.Tool == "vibe" {
 		return firstNonEmpty(s.Variant, s.Tool)
 	}
 	return s.Tool
