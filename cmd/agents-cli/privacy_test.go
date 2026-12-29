@@ -30,6 +30,9 @@ func TestMain(m *testing.M) {
 	if watchNameFixtureMain() {
 		return
 	}
+	if flushFixtureMain() {
+		return
+	}
 	if os.Getenv("AGENTS_CLI_TEST_WATCH_CRASH") == "1" {
 		fmt.Fprintln(os.Stdout, "watcher-startup-fixture")
 		panic("intentional-watcher-crash-fixture")

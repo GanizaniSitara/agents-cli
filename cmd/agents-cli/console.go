@@ -162,6 +162,8 @@ var (
 	pGetConsoleScreenBufferInfo = k32.NewProc("GetConsoleScreenBufferInfo")
 	pReadConsoleOutputW         = k32.NewProc("ReadConsoleOutputW")
 	pWriteConsoleInputW         = k32.NewProc("WriteConsoleInputW")
+	pPeekConsoleInputW          = k32.NewProc("PeekConsoleInputW")
+	pFlushConsoleInputBuffer    = k32.NewProc("FlushConsoleInputBuffer")
 )
 
 type coord struct{ X, Y int16 }
@@ -189,6 +191,10 @@ type inputRecord struct {
 const (
 	keyEvent        = 0x0001
 	leftCtrlPressed = 0x0008
+	// inputVKPacket is VK_PACKET, the virtual key used for injected unicode
+	// characters. Real keyboards never produce it, so pending console input
+	// carrying it is attributable to our own staging.
+	inputVKPacket = 0xE7
 )
 
 func helperMain(args []string) error {
@@ -506,6 +512,79 @@ func writeInput(h windows.Handle, recs []inputRecord) error {
 	return nil
 }
 
+// pendingInputRecords peeks the console input buffer without removing events,
+// so a caller can attribute pending keys before deciding to discard them.
+func pendingInputRecords(h windows.Handle, max int) ([]inputRecord, error) {
+	recs := make([]inputRecord, max)
+	var n uint32
+	ok, _, e := pPeekConsoleInputW.Call(uintptr(h), uintptr(unsafe.Pointer(&recs[0])), uintptr(max), uintptr(unsafe.Pointer(&n)))
+	if ok == 0 {
+		return nil, fmt.Errorf("PeekConsoleInput: %v", e)
+	}
+	if int(n) >= max {
+		return nil, errors.New("console input buffer has too many pending events to verify")
+	}
+	return recs[:n], nil
+}
+
+// stagedInputPending reports whether every pending console input event was
+// written by this staging: only VK_PACKET key events whose key-down characters
+// form a suffix of the staged text (the TUI may already have consumed a
+// prefix). Anything else means real keyboard input is pending and must not be
+// discarded.
+func stagedInputPending(staged string, recs []inputRecord) bool {
+	if len(recs) == 0 {
+		return false
+	}
+	var downs []uint16
+	for _, r := range recs {
+		if r.EventType != keyEvent || r.VK != inputVKPacket {
+			return false
+		}
+		if r.KeyDown != 0 {
+			if r.Char == 0 {
+				return false
+			}
+			downs = append(downs, r.Char)
+		}
+	}
+	if len(downs) == 0 {
+		return false
+	}
+	var units []uint16
+	for _, r := range staged {
+		units = append(units, utf16Units(r)...)
+	}
+	if len(downs) > len(units) {
+		return false
+	}
+	offset := len(units) - len(downs)
+	for i, u := range downs {
+		if u != units[offset+i] {
+			return false
+		}
+	}
+	return true
+}
+
+// flushStagedInput discards pending console input, but only when every pending
+// event is attributable to the staged text. A failed rename must not leave its
+// keystrokes behind for a later Enter to submit, and must never eat keys the
+// owner typed. It returns the number of events removed.
+func flushStagedInput(h windows.Handle, staged string) (int, error) {
+	recs, err := pendingInputRecords(h, 512)
+	if err != nil {
+		return 0, err
+	}
+	if !stagedInputPending(staged, recs) {
+		return 0, nil
+	}
+	if ok, _, e := pFlushConsoleInputBuffer.Call(uintptr(h)); ok == 0 {
+		return 0, fmt.Errorf("FlushConsoleInputBuffer: %v", e)
+	}
+	return len(recs), nil
+}
+
 func keyPair(vk, ch uint16, ctrl uint32) []inputRecord {
 	return []inputRecord{
 		{EventType: keyEvent, KeyDown: 1, RepeatCount: 1, VK: vk, Char: ch, Ctrl: ctrl},
@@ -548,7 +627,7 @@ func injectInput(write func([]inputRecord) error, sleep func(time.Duration), tex
 		recs := make([]inputRecord, 0, len(text)*2)
 		for _, r := range text {
 			for _, u := range utf16Units(r) {
-				recs = append(recs, keyPair(0xE7, u, 0)...)
+				recs = append(recs, keyPair(inputVKPacket, u, 0)...)
 			}
 		}
 		if err := write(recs); err != nil {
