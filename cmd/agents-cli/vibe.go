@@ -93,7 +93,12 @@ func vibeComposer(lines []string) (composerRegion, bool) {
 		return composerRegion{}, false
 	}
 	for i := rule + 2; i < len(lines); i++ {
-		if text := strings.TrimSpace(lines[i]); text != "" && strings.Trim(text, "─ ") == "" {
+		// The input starts after the two-column prompt gutter. On a
+		// partial redraw the border can survive in the gutter and at the
+		// right edge with stale question text painted between them.
+		row := strings.TrimRight(lines[i], " ")
+		overpainted := strings.HasPrefix(row, " ─") && strings.HasSuffix(row, " ─")
+		if text := strings.TrimSpace(row); text != "" && (strings.Trim(text, "─ ") == "" || overpainted) {
 			draft, ok := composerText("vibe", lines[rule+1:i], true)
 			return composerRegion{rule, i + 1, draft}, ok
 		}
@@ -160,6 +165,14 @@ func vibeInputState(lines []string, stagedRename bool) string {
 	}
 	rule := vibeComposerRule(lines)
 	if rule < 0 {
+		// A todo can cover the start of the mode rule. Recognize the
+		// live spinner without trusting a damaged frame for input.
+		for i := len(lines) - 2; i > 0; i-- {
+			if strings.HasPrefix(strings.TrimSpace(lines[i+1]), ">") &&
+				strings.Contains(lines[i-1], "Esc/Ctrl+C to interrupt") {
+				return "busy"
+			}
+		}
 		return ""
 	}
 	// The status row directly above a visible composer is live.

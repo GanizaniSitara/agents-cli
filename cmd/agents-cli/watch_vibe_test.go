@@ -59,6 +59,29 @@ func TestVibeQuestionWidgetWait(t *testing.T) {
 	}
 }
 
+func TestVibeGeneratingWithTodoOverModeRule(t *testing.T) {
+	lines := []string{
+		" ⢲1Generating… (5m59s Esc/Ctrl+C to interrupt)",
+		"▶─1/7 ·─Read data ─────────── Model · auto approve ─",
+		">                         Model",
+		"",
+		"──     ─       ──────────────────────",
+		"~                          usage 71%",
+	}
+	if got := guessState("vibe", lines); got != "busy" {
+		t.Fatalf("generating with a todo overlay: %s", got)
+	}
+	// The completed checklist survives into the next turn.
+	lines[1] = "☑─7/7 ·─All todos complete ─────────── Model · auto approve ─"
+	if got := guessState("vibe", lines); got != "busy" {
+		t.Fatalf("generating after checklist completion: %s", got)
+	}
+	lines[0] = "User input required…"
+	if got := guessState("vibe", lines); got != "prompt" {
+		t.Fatalf("waiting for an answer: %s", got)
+	}
+}
+
 // Captured live 2026-12-20 (PID 797656): actively generating, but the mode
 // rule's spaced "auto approve" matched promptRe's Approve alternative (the
 // earlier fix only excluded hyphenated "auto-approve") and the screen
@@ -136,6 +159,17 @@ func TestVibeStaleQuestionHint(t *testing.T) {
 // Captured live 2026-12-28: partial redraws break the composer's bottom border.
 func TestVibeBrokenComposerBorder(t *testing.T) {
 	const rule = "───────────────────────────────────────── Mistral 5 Flash (Preview)[max] · auto approve ─"
+	const stale = " ─A prior answer is still painted here.        ─        ─"
+	for _, tc := range []struct{ input, continuation, want string }{
+		{">", "", ""},
+		{"> first", "  second", "first\nsecond"},
+		{">", "  ─actual draft        ─", "─actual draft        ─"},
+	} {
+		c, ok := screenComposer("vibe", []string{rule, tc.input, tc.continuation, stale, "", "────────"})
+		if !ok || c.draft != tc.want {
+			t.Errorf("overpainted border: got %q, want %q", c.draft, tc.want)
+		}
+	}
 	const broken = "──    ─    ─  ─     ─    ─  ─         ──── ──────────────────────"
 	footer := []string{"", broken, " › Main conversation", "~          usage █▎     19% · ctx ████▉         0"}
 	draft := append([]string{"□ Read 1 file, thought", "", rule, "> start the machines as well"}, footer...)
