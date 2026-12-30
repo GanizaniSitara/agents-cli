@@ -70,49 +70,83 @@ func vibeJournal(profile, id string) (*recentSession, error) {
 	return &recentSession{id, meta.Directory, profile}, nil
 }
 
-func vibeRecent(pid uint32) *recentSession {
+func vibeActiveSession(pid uint32, processes procMap) (string, string) {
+	if pid == 0 {
+		return "", ""
+	}
 	profile := envVar(pid, "VIBE_HOME")
 	if profile == "" {
 		home := envVar(pid, "USERPROFILE")
 		if home == "" {
-			return nil
+			home, _ = os.UserHomeDir()
+		}
+		if home == "" {
+			return "", ""
 		}
 		profile = filepath.Join(home, ".vibe")
 	}
-	processes, err := snapshot()
-	if err != nil {
-		return nil
+	if !filepath.IsAbs(profile) {
+		return "", ""
+	}
+	if processes == nil {
+		var err error
+		processes, err = snapshot()
+		if err != nil {
+			return "", ""
+		}
 	}
 	children := processes.descendants(pid)
 	active := filepath.Join(profile, "logs", "session", "active")
 	files, err := os.ReadDir(active)
 	if err != nil {
-		return nil
+		return "", ""
 	}
-	var match *recentSession
+	bestID := ""
+	bestRaw := ""
+	var bestTime time.Time
 	for _, f := range files {
 		id, ok := strings.CutSuffix(f.Name(), ".lock.json")
-		if !ok {
+		if !ok || len(id) != 36 || shelfUUID.FindString(id) != id {
 			continue
 		}
 		var lease struct {
-			PID uint32 `json:"process_id"`
-			ID  string `json:"session_id"`
+			AcquiredAt string `json:"acquired_at"`
+			PID        uint32 `json:"process_id"`
+			ID         string `json:"session_id"`
 		}
 		b, err := os.ReadFile(filepath.Join(active, f.Name()))
 		if err != nil || json.Unmarshal(b, &lease) != nil || lease.ID != id || (lease.PID != pid && !slices.Contains(children, lease.PID)) {
 			continue
 		}
-		record, err := vibeJournal(profile, id)
-		if err != nil {
-			continue
+		if metaBytes, err := os.ReadFile(filepath.Join(profile, "logs", "session", "unified", id, "meta.json")); err == nil {
+			var meta struct {
+				Parent string `json:"parent_session_id"`
+			}
+			if json.Unmarshal(metaBytes, &meta) == nil && meta.Parent != "" {
+				continue
+			}
 		}
-		if match != nil {
-			return nil
+		acqTime, _ := time.Parse(time.RFC3339Nano, lease.AcquiredAt)
+		if bestID == "" || acqTime.After(bestTime) || (acqTime.Equal(bestTime) && lease.AcquiredAt > bestRaw) {
+			bestID, bestTime, bestRaw = id, acqTime, lease.AcquiredAt
 		}
-		match = record
 	}
-	return match
+	if bestID == "" {
+		return "", ""
+	}
+	return profile, bestID
+}
+
+func vibeRecent(pid uint32) *recentSession {
+	profile, id := vibeActiveSession(pid, nil)
+	if profile == "" || id == "" {
+		return nil
+	}
+	record, err := vibeJournal(profile, id)
+	if err != nil {
+		return nil
+	}
+	return record
 }
 
 func recentShelfMatch(event feedEvent, entries []shelfEntry) string {

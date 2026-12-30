@@ -231,9 +231,16 @@ func watchReadTarget(s watchSample) watchTargetState {
 }
 
 func watchComparableTitle(s string) string {
-	return strings.TrimSpace(strings.TrimLeftFunc(s, func(r rune) bool {
+	s = strings.TrimSpace(strings.TrimLeftFunc(s, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune(`/\:.`, r)
 	}))
+	for _, suffix := range []string{" - Task Complete", " - Action Required", " - Task failed"} {
+		if len(s) > len(suffix) && strings.EqualFold(s[len(s)-len(suffix):], suffix) {
+			s = strings.TrimSpace(s[:len(s)-len(suffix)])
+			break
+		}
+	}
+	return s
 }
 
 func watchTargetProblem(s watchSample, state watchTargetState) string {

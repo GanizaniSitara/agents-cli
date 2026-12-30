@@ -93,9 +93,14 @@ func cmdTail(args []string) error {
 		return err
 	}
 	work := agentRuntimeWork(*s, processes, commandLine, startTime)
+	state := guessState(s.Tool, r.Lines)
+	if s.Tool == "vibe" {
+		composer, ok := screenComposer("vibe", r.Lines)
+		state, _ = vibeReconcileState(state, ok && composer.draft != "", r.Title, r.Lines, vibeSessionStatus(s.AgentPID, processes))
+	}
 	emit(map[string]interface{}{
 		"pid": s.PID, "tool": s.Tool, "name": s.Name, "title": r.Title,
-		"state": agyRuntimeState(guessState(s.Tool, r.Lines), work), "lines": screenTail(r.Lines, lines), "work_processes": work,
+		"state": agyRuntimeState(state, work), "lines": screenTail(r.Lines, lines), "work_processes": work,
 	})
 	return nil
 }
@@ -601,6 +606,9 @@ func cmdWait(args []string) error {
 			}
 			return err
 		}
+		if r.Title != "" {
+			s.Title = r.Title
+		}
 		lines = r.Lines
 		screen := strings.Join(r.Lines, "\n")
 		if match != nil && match.MatchString(screen) {
@@ -610,8 +618,16 @@ func cmdWait(args []string) error {
 			last = screen
 			lastChange = time.Now()
 		} else if time.Since(lastChange) >= idleFor && waitCanIdle(s.Tool, lines) {
+			if s.Tool == "vibe" {
+				composer, ok := screenComposer("vibe", lines)
+				st, _ := vibeReconcileState(guessState("vibe", lines), ok && composer.draft != "", s.Title, lines, vibeSessionStatus(s.AgentPID, nil))
+				if st != "idle" {
+					goto sleepWait
+				}
+			}
 			return emitWait(s, "idle", start, lines)
 		}
+	sleepWait:
 		if time.Now().After(deadline) {
 			return emitWait(s, "timeout", start, lines)
 		}
@@ -624,10 +640,15 @@ func emitWait(s *Session, reason string, start time.Time, lines []string) error 
 	if len(tail) > 12 {
 		tail = tail[len(tail)-12:]
 	}
+	state := guessState(s.Tool, lines)
+	if s.Tool == "vibe" {
+		composer, ok := screenComposer("vibe", lines)
+		state, _ = vibeReconcileState(state, ok && composer.draft != "", s.Title, lines, vibeSessionStatus(s.AgentPID, nil))
+	}
 	emit(map[string]interface{}{
 		"pid": s.PID, "tool": s.Tool, "name": s.Name, "reason": reason,
 		"elapsed": time.Since(start).Round(time.Second).String(),
-		"state":   guessState(s.Tool, lines), "tail": tail,
+		"state":   state, "tail": tail,
 	})
 	return nil
 }

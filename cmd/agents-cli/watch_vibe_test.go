@@ -2,7 +2,12 @@
 
 package main
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 func TestVibeLiveDraftWait(t *testing.T) {
 	lines := []string{"Task complete.", "──────────────── accept edits · auto-approve ─", "> yes", "", "", "────────────────────────────", "~ Mistral Large 4[high] · 97.5k/202k tokens (48%)"}
@@ -221,6 +226,201 @@ func TestVibeErasedQuestionHint(t *testing.T) {
 	for _, typed := range []string{"  second line", "  c", "  Enter the city"} {
 		if c, ok := screenComposer("vibe", screen(">", typed)); !ok || c.draft == "" {
 			t.Errorf("typed text %q was discarded", typed)
+		}
+	}
+}
+
+// Synthetic regression fixture: a completed todo overpainted the
+// left half of the mode rule while a plan/references row sat between the
+// spinner and the rule. That screen previously fell through to promptRe and
+// matched "approve" in "auto approve", reporting "prompt" while generating —
+// and after the turn finished, Vibe left the frozen "Generating…" text beside
+// its session survey until runtime reconciliation checked caption/journal state.
+func TestVibeExampleOverpaintedRulePlanRowAndFrozenSpinner(t *testing.T) {
+	exampleScreen := []string{
+		"  Should the example keep its current layout or use a simpler one?",
+		"⠈⠙ Generating… (1m15s Esc/Ctrl+C to interrupt)                   How's your session with Vibe?  1: good  2: fine  3: bad  0: snooze",
+		"  1                                                             d references                                         Cmd/Alt+\\ plan",
+		"☑─4─────All todos complete                                                  ─────── Mistral 5 Flash (Preview)[max] · auto approve ─",
+		">",
+		"",
+		"",
+		"───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+		"~                                                                                           usage ████▍  73% · ctx ██▉    190k/400k",
+	}
+	if got := guessState("vibe", exampleScreen); got != "busy" {
+		t.Fatalf("overpainted mode rule with intermediate plan row -> %s, want busy", got)
+	}
+	// While actively running (caption ">> Example", journal "running"), stays busy.
+	if st, draft := vibeReconcileState("busy", false, ">> Example", exampleScreen, "running"); st != "busy" || draft {
+		t.Fatalf("running Example reconcile -> %s draft=%v", st, draft)
+	}
+	// After turn completion (caption "Example", journal "idle"), the frozen spinner
+	// row is cleared to idle rather than lingering as busy or false prompt.
+	if st, draft := vibeReconcileState("busy", false, "Example", exampleScreen, "idle"); st != "idle" || draft {
+		t.Fatalf("finished Example with frozen spinner -> %s draft=%v, want idle", st, draft)
+	}
+	// Queued-message generation uses "Esc to interrupt · Enter to steer" and
+	// can suffer missing letters in the model name on partial redraws.
+	queuedGenerating := []string{
+		"» Queued",
+		"──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+		"> Keep the example title and style.",
+		"⠦  Generating… (31s Esc to interrupt · Enter to steer · Ctrl+C tdHow'sryourssession with Vibe?  1: good  2: fine  3: bad  0: snooze",
+		"☑ 4/4 · All todos complete                                                                                           Cmd/Alt+\\ plan",
+		"─────────────────────────────────────────────────────────────────────────────────── Mis ral 5 Flash (Pr view)[max] · auto approve ─",
+		">",
+		"",
+		"──        ─         ─      ─  ─  ─         ─          ─    ─  ─   ─    ─    ─    ─ ─    ─ ─    ─       ────────────────────────────",
+		"~                                                                                           usage ████▍  73% · ctx ██▉    190k/400k",
+	}
+	if got := guessState("vibe", queuedGenerating); got != "busy" {
+		t.Fatalf("queued generating screen -> %s, want busy", got)
+	}
+}
+
+// Synthetic regression fixtures for restored-composer and border debris:
+// framed question/permission footers left below a restored composer, col-0
+// overpainted borders, missing bottom borders above "N subagents waiting", and
+// right-aligned model fragments left on the ">" prompt row.
+func TestVibeFramedDialogDebrisAndDamagedBorders(t *testing.T) {
+	const rule = "─────────────────────────────────────────────────────────────────────────────────── Mistral 5 Flash (Preview)[max] · auto approve ─"
+	framedFooters := [][]string{
+		{
+			"│─↑↓/jk navigate  Enter select  Esc cancel              ───────────────────────────────────────────────────────────────────────────│",
+			"└                                                                                           usage ████▎  71% · ctx ████   270k/400┘",
+			"~                                                                                           usage ████▍  72% · ctx ████▏  275k/400k",
+		},
+		{
+			"│ ↑↓/jk navigate  Enter select  Esc reject                                                                                        │",
+			"└─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘",
+			"~                                                                                           usage ████▍  73% · ctx ██     133k/400k",
+		},
+		{
+			"─Example task is noted and the owner has been notified. The original example and the untouched snapshot remain unchanged.        ─        ─",
+			"6 subagents waiting",
+			"~                                                                                          usage ████▎  71% · ctx ▋      40.5k/400k",
+		},
+		{
+			"─› Main conversation─        ──────────────────────────────────────────────────────────────────────────────────────────────────────",
+			"1 subagent waiting",
+			"~                                                                                           usage ███▍   56% · ctx ██▏    140k/400k",
+		},
+		{
+			"2 subagents waiting",
+			"~                                                                 usage ▏      0% · ctx ███▊   247k/400k",
+		},
+	}
+	for idx, footer := range framedFooters {
+		busy := append([]string{"⠋  Generating… (42s Esc/Ctrl+C to interrupt)", rule, ">"}, footer...)
+		if got := guessState("vibe", busy); got != "busy" {
+			t.Fatalf("case %d generating -> %s, want busy", idx, got)
+		}
+		idle := append([]string{"  Done.", rule, ">"}, footer...)
+		if got := guessState("vibe", idle); got != "idle" {
+			t.Fatalf("case %d finished -> %s, want idle", idx, got)
+		}
+		if c, ok := screenComposer("vibe", idle); !ok || c.draft != "" {
+			t.Fatalf("case %d composer draft=%q ok=%v, want empty", idx, c.draft, ok)
+		}
+	}
+
+	// Stale right-aligned model tag left on the ">" row after a scroll.
+	staleModelPrompt := []string{
+		"  Done.",
+		rule,
+		">                                                                                  Mistral 5 Flash (Preview)[max]",
+		"───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+		"~                                                                                           usage ███▏   51% · ctx ██▉    189k/400k",
+	}
+	if got := guessState("vibe", staleModelPrompt); got != "idle" {
+		t.Fatalf("stale right-aligned model tag on prompt row -> %s, want idle", got)
+	}
+	// A synthetic draft mentioning the model right after "> " is still kept.
+	realDraft := append([]string(nil), staleModelPrompt...)
+	realDraft[2] = "> Mistral 5 Flash (Preview)[max]"
+	if got := guessState("vibe", realDraft); got != "prompt" {
+		t.Fatalf("real draft mentioning model -> %s, want prompt", got)
+	}
+}
+
+func TestVibeUnifiedSessionStatusAndCaptionReconcile(t *testing.T) {
+	profile := t.TempDir()
+	id := "00000000-0000-0000-0000-000000000001"
+	udir := filepath.Join(profile, "logs", "session", "unified", id)
+	genDir := filepath.Join(udir, "generations", "0000000000000001")
+	journalDir := filepath.Join(udir, "journal")
+	for _, d := range []string{genDir, journalDir} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(udir, "CURRENT"), []byte(`{"generation":"0000000000000001","snapshot_sequence":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(genDir, "projection-state.json"), []byte(`{"snapshot":{"session":{"status":{"type":"idle"}}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Empty rotated journal falls back to compacted generation snapshot ("idle").
+	jpath := filepath.Join(journalDir, "0000000000000002.jsonl")
+	if err := os.WriteFile(jpath, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := vibeUnifiedSessionStatus(profile, id); got != "idle" {
+		t.Fatalf("compacted snapshot status = %q, want idle", got)
+	}
+	// Oversized (>300KB) journal record ending in set_envelope ("running") must
+	// still parse cleanly from the bounded tail read.
+	huge := strings.Repeat("x", 300*1024)
+	record := `{"payload":{"delta":[{"op":"replace_entry","entry":{"outputText":"` + huge + `"}},{"op":"set_envelope","state":{"session":{"status":{"activeTurnId":"turn-1","type":"running"}}}}]},"sequence":2,"type":"projection_delta"}` + "\n"
+	if err := os.WriteFile(jpath, []byte(record), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := vibeUnifiedSessionStatus(profile, id); got != "running" {
+		t.Fatalf("oversized journal tail status = %q, want running", got)
+	}
+
+	// Running caption ">> ..." overrides any corrupted idle/prompt screen read.
+	s := Session{Tool: "vibe", Title: ">> Example"}
+	s.classifyScreen([]string{"corrupted frame", "> partial"})
+	if s.State != "busy" || s.DraftPresent {
+		t.Fatalf("running caption classifyScreen -> state=%s draft=%v", s.State, s.DraftPresent)
+	}
+	// Blocked caption "? ..." marks prompt immediately.
+	s.Title = "? Example"
+	s.classifyScreen([]string{"⠋ Running command… (4s Esc/Ctrl+C to interrupt)"})
+	if s.State != "prompt" {
+		t.Fatalf("blocked caption classifyScreen -> state=%s, want prompt", s.State)
+	}
+	// Running journal keeps non-dialog screens busy, but yields to a real
+	// open permission box when the caption lacks a prefix.
+	if st, _ := vibeReconcileState("idle", false, "Custom Title", []string{"corrupted redraw", ">"}, "running"); st != "busy" {
+		t.Fatalf("running journal on non-dialog screen -> %s, want busy", st)
+	}
+	approval := []string{
+		" ⣠ Running command… (1s Esc/Ctrl+C to interrupt)",
+		"│ Permission for the file_system.bash tool (mkdir *) │",
+		"│ › 1. Allow once                                    │",
+		"│ ↑↓/jk navigate  Enter select  Esc reject           │",
+	}
+	if st, _ := vibeReconcileState("prompt", false, "Custom Title", approval, "running"); st != "prompt" {
+		t.Fatalf("running journal must preserve live approval dialog -> %s", st)
+	}
+}
+
+func TestVibeTaskCompleteSuffixPreservesRenamedLabel(t *testing.T) {
+	names := map[string]watchNameRecord{
+		"1042/root/1043/agent": {Name: "Example"},
+	}
+	for _, title := range []string{"Example", ">> Example", "? Example", "Example - Task Complete", "? Example - Action Required", "Example - Task failed"} {
+		s := watchSample{
+			Session:            Session{PID: 1042, AgentPID: 1043, Tool: "vibe", Name: "Example session", Title: title},
+			RootStarted:        "root",
+			NamingAgentStarted: "agent",
+		}
+		watchApplyNameRecord(&s, names, true)
+		if s.Name != "Example" {
+			t.Fatalf("title %q reverted renamed session to %q, want Example", title, s.Name)
 		}
 	}
 }

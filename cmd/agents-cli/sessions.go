@@ -229,7 +229,7 @@ func discover(opts discoverOpts) ([]Session, procMap, error) {
 				s.Started = t.Format(time.RFC3339)
 			}
 		}
-		refreshScreen(s, opts.withScreen, peek)
+		refreshScreenWithProcs(s, procs, opts.withScreen, peek)
 		if s.Name == "" {
 			s.Name = shortSessionName(s.Title)
 		}
@@ -263,6 +263,10 @@ func markSelf(s *Session, procs procMap, selfRoot uint32, selfSess string) {
 }
 
 func refreshScreen(s *Session, enabled bool, read func(uint32, int) (*peekResult, error)) {
+	refreshScreenWithProcs(s, nil, enabled, read)
+}
+
+func refreshScreenWithProcs(s *Session, procs procMap, enabled bool, read func(uint32, int) (*peekResult, error)) {
 	if s.PollingMuted {
 		s.State = "muted"
 		return
@@ -275,6 +279,9 @@ func refreshScreen(s *Session, enabled bool, read func(uint32, int) (*peekResult
 			s.Title = r.Title
 		}
 		s.classifyScreen(r.Lines)
+		if s.Tool == "vibe" && s.AgentPID != 0 {
+			s.State, s.DraftPresent = vibeReconcileState(s.State, s.DraftPresent, s.Title, r.Lines, vibeSessionStatus(s.AgentPID, procs))
+		}
 	} else if s.State == "" {
 		s.State = "unknown"
 	}
@@ -284,6 +291,9 @@ func (s *Session) classifyScreen(lines []string) {
 	s.State = guessState(s.Tool, lines)
 	composer, ok := screenComposer(s.Tool, lines)
 	s.DraftPresent = ok && composer.draft != ""
+	if s.Tool == "vibe" {
+		s.State, s.DraftPresent = vibeReconcileState(s.State, s.DraftPresent, s.Title, lines, "")
+	}
 }
 
 func requirePolling(s *Session) error {
@@ -381,8 +391,9 @@ var (
 	// The rule carries "approve" text that promptRe would misread as an
 	// approval dialog on screens where the composer frame is not cleanly
 	// readable, so rule lines are dropped before the shared heuristics run.
-	// Matched by shape as well as name: modes include "ask" and custom agents.
-	vibeModeRuleRe = regexp.MustCompile(`^[─━].*(?:accept edits|(?:auto|smart)[- ]approve)|^───.*\pL.*─$`)
+	// Matched by shape as well as name: modes include "ask" and custom agents,
+	// and a todo banner can overpaint the left side of the rule.
+	vibeModeRuleRe = regexp.MustCompile(`^[─━].*(?:accept edits|(?:auto|smart)[- ]approve)|^───.*\pL.*─$|(?:────+\s+.*·\s*(?:accept edits|(?:auto|smart)[- ]approve|ask|plan|\pL[\pL0-9 _-]*)|·\s*(?:accept edits|(?:auto|smart)[- ]approve))\s+[─━]$`)
 )
 
 // guessState reads the last screen lines. Spinner glyphs mean a turn is

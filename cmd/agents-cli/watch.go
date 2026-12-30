@@ -456,10 +456,10 @@ func watchWorker(afterPID uint32, cooldowns watchCooldowns, dir string, desktopR
 		if err := watchPublishProgress(batch, &published, encoder.Encode, deadline.Reset); err != nil {
 			return err
 		}
-		// One inexpensive process enumeration for AGY/Copilot rows, never parallel.
+		// One inexpensive process enumeration for AGY/Copilot/Vibe rows, never parallel.
 		var runtimeProcesses procMap
 		for _, s := range sessions {
-			if (s.Tool == "agy" || s.Tool == "copilot") && !s.PollingMuted && parked[s.PID] == "" {
+			if (s.Tool == "agy" || s.Tool == "copilot" || s.Tool == "vibe") && !s.PollingMuted && parked[s.PID] == "" {
 				runtimeProcesses, _ = snapshot()
 				break
 			}
@@ -563,11 +563,14 @@ func watchWorker(afterPID uint32, cooldowns watchCooldowns, dir string, desktopR
 			}
 			digest := sha256.Sum256([]byte(strings.Join(r.Lines, "\n")))
 			signature := hex.EncodeToString(digest[:8])
-			if s.Tool != "agy" && s.Tool != "copilot" && previous.sample.RootStarted == rootStarted.Format(time.RFC3339Nano) && previous.sample.Started == s.Started && previous.sample.HWND == hwnd && previous.sample.Signature == signature {
+			if s.Tool != "agy" && s.Tool != "copilot" && s.Tool != "vibe" && previous.sample.RootStarted == rootStarted.Format(time.RFC3339Nano) && previous.sample.Started == s.Started && previous.sample.HWND == hwnd && previous.sample.Signature == signature {
 				s.State = previous.sample.State
 				s.DraftPresent = previous.sample.DraftPresent
 			} else {
 				s.classifyScreen(r.Lines)
+				if s.Tool == "vibe" && s.AgentPID != 0 {
+					s.State, s.DraftPresent = vibeReconcileState(s.State, s.DraftPresent, s.Title, r.Lines, vibeSessionStatus(s.AgentPID, runtimeProcesses))
+				}
 			}
 			desktopID, desktop := previous.sample.DesktopID, previous.sample.Desktop
 			if desktopDeferred {
@@ -627,7 +630,7 @@ func watchWorker(afterPID uint32, cooldowns watchCooldowns, dir string, desktopR
 				}
 			}
 			watchApplyNameRecord(&sample, names, namingEnabled)
-			if s.Tool != "agy" && s.Tool != "copilot" && previous.sample.RootStarted == rootStarted.Format(time.RFC3339Nano) && previous.sample.Signature == signature && previous.sample.Started == s.Started && previous.sample.HWND == hwnd {
+			if s.Tool != "agy" && s.Tool != "copilot" && previous.sample.RootStarted == rootStarted.Format(time.RFC3339Nano) && previous.sample.Signature == signature && previous.sample.State == s.State && previous.sample.Started == s.Started && previous.sample.HWND == hwnd {
 				sample.Phase, sample.Reason, sample.Agents = previous.sample.Phase, previous.sample.Reason, previous.sample.Agents
 			} else {
 				sample.Phase, sample.Reason = watchPhase(s.Tool, r.Lines, s.State)
