@@ -160,6 +160,7 @@ func TestRenameQueuedError(t *testing.T) {
 		{errors.New(watchRenameBusy), true},
 		{errors.New(watchRenameDraft), true},
 		{errors.New(watchRenameStarting), true},
+		{errors.New(watchRenameTitleSettling), true},
 		{errRenameChanged, false},
 		{errors.New("something else"), false},
 		{nil, false},

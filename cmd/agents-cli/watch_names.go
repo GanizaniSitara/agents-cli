@@ -330,6 +330,21 @@ func watchReviewName(ctx context.Context, dir string, s watchSample) {
 	}
 }
 
+// rebaseSettlingTitle re-anchors a queued rename onto the live caption when
+// the session identity is unchanged, so a replaced window or agent process can
+// never inherit a pending rename. liveAgentStarted is the live agent process
+// start time, formatted like Sample.NamingAgentStarted.
+func rebaseSettlingTitle(r *watchNameReview, live *Session, liveAgentStarted string) bool {
+	if live == nil || live.AgentPID != r.Sample.AgentPID || live.Tool != r.Sample.Tool {
+		return false
+	}
+	if r.Sample.NamingAgentStarted == "" || liveAgentStarted == "" || liveAgentStarted != r.Sample.NamingAgentStarted {
+		return false
+	}
+	r.Sample.Title = live.Title
+	return true
+}
+
 func watchFinishRename(ctx context.Context, exe string, r watchNameReview) error {
 	input, _ := json.Marshal(r)
 	for ctx.Err() == nil {
@@ -351,6 +366,16 @@ func watchFinishRename(ctx context.Context, exe string, r watchNameReview) error
 				r.FromSelf = true // Clearing may also have changed the caption since the review.
 				input, _ = json.Marshal(r)
 				continue
+			}
+		}
+		if err.Error() == watchRenameTitleSettling {
+			// The helper verified window and agent identity before reporting a
+			// settling title; re-verify here before re-anchoring the review onto
+			// the live caption. If identity moved, the next attempt fails the
+			// helper's own identity checks and the rename is recorded failed.
+			if live, _, lerr := lookup(strconv.FormatUint(uint64(r.Sample.PID), 10)); lerr == nil &&
+				rebaseSettlingTitle(&r, live, startTime(live.AgentPID).Format(time.RFC3339Nano)) {
+				input, _ = json.Marshal(r)
 			}
 		}
 		if !renameQueuedError(err) {

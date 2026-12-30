@@ -30,6 +30,13 @@ const watchRenameDraft = "Rename queued until the prompt is empty."
 // verified.
 const watchRenameStarting = "Session is still starting. Rename queued until the prompt is ready."
 
+// The window title moved between the review and the apply (startup captions,
+// turn-end rewrites, status suffixes). Root process, agent PID/start time and
+// tool are verified before this is returned, so the target is the same window
+// and only its caption is still settling; queue and retry against the live
+// title instead of failing the rename.
+const watchRenameTitleSettling = "Session title is still settling. Rename queued until it stabilizes."
+
 // renameQueuedError reports whether a rename failure means "not ready yet":
 // the caller queues and retries instead of reporting a failed rename.
 func renameQueuedError(err error) bool {
@@ -37,7 +44,7 @@ func renameQueuedError(err error) bool {
 		return false
 	}
 	switch err.Error() {
-	case watchRenameBusy, watchRenameDraft, watchRenameStarting:
+	case watchRenameBusy, watchRenameDraft, watchRenameStarting, watchRenameTitleSettling:
 		return true
 	}
 	return false
@@ -441,7 +448,17 @@ func applyRename(review watchNameReview) (result error) {
 		return err
 	}
 	if !review.acceptsRenameTitle(before.Title) {
-		return errors.New("Title changed. Reopen Rename.")
+		// Root process, window owner, agent PID/start time and tool were
+		// verified above; also require the console window itself to be the
+		// reviewed one, so a replaced window or a switched tab can never
+		// inherit the rename. A moved title on the same window means the
+		// caption is still settling: queue and retry against the live title
+		// (watchFinishRename re-bases the review between attempts).
+		h, _, _ := k32.NewProc("GetConsoleWindow").Call()
+		if h != review.Sample.HWND && watchConsolePresentation(h) != review.Sample.HWND {
+			return errors.New("Title changed. Reopen Rename.")
+		}
+		return errors.New(watchRenameTitleSettling)
 	}
 	s.Title = before.Title
 	state := watchRenameState(s.Tool, before.Lines)
