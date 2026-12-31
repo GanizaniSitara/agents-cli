@@ -255,6 +255,17 @@ func (w *watchTracker) togglePark(s watchSample) bool {
 	return true
 }
 
+// renameParked updates only a parked row's title and names. Its last known
+// state stays as it was, because the screen is not read while parked.
+func (w *watchTracker) renameParked(s watchSample) {
+	e := w.entries[s.PID]
+	if e == nil || !e.Parked || !watchSameClickSession(e.Sample, s) {
+		return
+	}
+	e.Sample.Title, e.Sample.Name, e.Sample.FullName = s.Title, s.Name, s.FullName
+	e.Sample.NameWarning, e.Sample.SuggestedName = s.NameWarning, s.SuggestedName
+}
+
 func (w *watchTracker) prune(alive map[uint32]bool) (gone []watchSample) {
 	for pid, e := range w.entries {
 		if !alive[pid] {

@@ -44,6 +44,7 @@ type watchBatch struct {
 	Alive          map[uint32]string  `json:"alive,omitempty"`
 	Unavailable    []uint32           `json:"unavailable,omitempty"`
 	Samples        []watchSample      `json:"samples"`
+	Parked         []watchSample      `json:"parked,omitempty"`
 	Error          string             `json:"error,omitempty"`
 	ConsoleEvents  uint64             `json:"console_events"`
 }
@@ -431,7 +432,7 @@ func watchWorker(afterPID uint32, cooldowns watchCooldowns, dir string, desktopR
 		adopted := readAdopted()
 		namingEnabled := loadWatchSettings(dir).SuggestSessionNames
 		names := watchReadNames(dir)
-		parked := watchParkedRoots(dir, os.Getppid())
+		parked := watchParkedSamples(dir, os.Getppid())
 		dirty := drain()
 		foreground, _, _ := procGetForegroundWindow.Call()
 		eventCount += uint64(len(dirty))
@@ -459,7 +460,7 @@ func watchWorker(afterPID uint32, cooldowns watchCooldowns, dir string, desktopR
 		// One inexpensive process enumeration for AGY/Copilot/Vibe rows, never parallel.
 		var runtimeProcesses procMap
 		for _, s := range sessions {
-			if (s.Tool == "agy" || s.Tool == "copilot" || s.Tool == "vibe") && !s.PollingMuted && parked[s.PID] == "" {
+			if (s.Tool == "agy" || s.Tool == "copilot" || s.Tool == "vibe") && !s.PollingMuted && parked[s.PID].RootStarted == "" {
 				runtimeProcesses, _ = snapshot()
 				break
 			}
@@ -490,8 +491,9 @@ func watchWorker(afterPID uint32, cooldowns watchCooldowns, dir string, desktopR
 				continue
 			}
 			batch.Alive[s.PID] = rootStarted.Format(time.RFC3339Nano)
-			if parked[s.PID] == batch.Alive[s.PID] {
+			if saved := parked[s.PID]; saved.RootStarted == batch.Alive[s.PID] {
 				delete(cache, s.PID) // Force a fresh console sample on the first unparked pass.
+				batch.Parked = append(batch.Parked, watchParkedIdentity(saved, s, watchWindowTitle(saved.HWND), names, namingEnabled))
 				continue
 			}
 			batch.ReadingRoot = batch.Alive[s.PID]
@@ -910,6 +912,9 @@ func (a *watchApp) readWorker() (result error) {
 					}
 				}
 			}
+			for _, s := range batch.Parked {
+				a.tracker.renameParked(s)
+			}
 			if !batch.Partial {
 				for _, gone := range a.tracker.prune(alive) {
 					a.queueEvent("ended", gone, nil)
@@ -942,28 +947,34 @@ func (a *watchApp) readWorker() (result error) {
 	}
 }
 
-func watchParkedRoots(dir string, owner int) map[uint32]string {
+func watchParkedSamples(dir string, owner int) map[uint32]watchSample {
 	var receipt struct {
-		PID      int `json:"pid"`
-		Sessions []struct {
-			Parked bool `json:"parked"`
-			Window struct {
-				PID         uint32 `json:"pid"`
-				RootStarted string `json:"root_started"`
-			} `json:"window"`
-		} `json:"sessions"`
+		PID      int          `json:"pid"`
+		Sessions []watchEntry `json:"sessions"`
 	}
 	b, err := os.ReadFile(filepath.Join(dir, "status.json"))
 	if err != nil || json.Unmarshal(b, &receipt) != nil || receipt.PID != owner {
 		return nil
 	}
-	parked := make(map[uint32]string)
+	parked := make(map[uint32]watchSample)
 	for _, row := range receipt.Sessions {
 		if row.Parked {
-			parked[row.Window.PID] = row.Window.RootStarted
+			parked[row.Sample.PID] = row.Sample
 		}
 	}
 	return parked
+}
+
+// watchParkedIdentity refreshes what a parked row is called without attaching
+// to its console. A Terminal window's caption belongs to its active tab, so
+// only a console that owns its window can take the title from there.
+func watchParkedIdentity(saved watchSample, live Session, title string, names map[string]watchNameRecord, namingEnabled bool) watchSample {
+	if title != "" && saved.HWND != 0 && saved.HWND == saved.ConsoleHWND {
+		saved.Title = title
+	}
+	saved.Name, saved.FullName, saved.NameWarning = live.Name, live.FullName, live.NameWarning
+	watchApplyNameRecord(&saved, names, namingEnabled)
+	return saved
 }
 
 func watchReason(state string) string {
