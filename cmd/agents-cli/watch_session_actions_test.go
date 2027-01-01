@@ -36,6 +36,31 @@ func TestWatchActionSelfResolution(t *testing.T) {
 	}
 }
 
+func TestWatchActionSelfResolutionVibeUnified(t *testing.T) {
+	m := procMap{
+		1:  {PID: 1, PPID: 0, Name: "explorer.exe"},
+		2:  {PID: 2, PPID: 1, Name: "cmd.exe"},
+		3:  {PID: 3, PPID: 2, Name: "vibe.exe"},
+		4:  {PID: 4, PPID: 3, Name: "python.exe"},
+		5:  {PID: 5, PPID: 4, Name: "python.exe"},
+		6:  {PID: 6, PPID: 5, Name: "vibe-rs.exe"},
+		7:  {PID: 7, PPID: 6, Name: "vibe-app-server.exe"},
+		8:  {PID: 8, PPID: 7, Name: "python.exe"},
+		9:  {PID: 9, PPID: 8, Name: "python.exe"},
+		10: {PID: 10, PPID: 9, Name: "bash.exe"},
+		11: {PID: 11, PPID: 10, Name: "agents-cli.exe"},
+	}
+	root, kind := m.rootOf(m[11])
+	if root.PID != 2 || kind != "window" {
+		t.Fatalf("unified Vibe tool caller: root %d kind %s, want cmd root 2", root.PID, kind)
+	}
+	rows := []watchEntry{{Sample: watchSample{Session: Session{PID: 2, AgentPID: 3, Tool: "vibe"}}}}
+	got, err := watchResolveSelf(rows, root.PID, "", func(uint32) string { return "" })
+	if err != nil || got.PID != 2 {
+		t.Fatalf("unified Vibe self resolution: %+v %v", got, err)
+	}
+}
+
 func TestWatchSessionActionMessage(t *testing.T) {
 	a := &watchApp{tracker: newWatchTracker(time.Second)}
 	s := watchSample{Session: Session{PID: 7, State: "busy"}, RootStarted: "original", HWND: 8}
