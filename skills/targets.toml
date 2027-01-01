@@ -1,6 +1,6 @@
 source_path = "skills"
 manifest_filename = ".agents-cli-skills-manifest.json"
-skill_names = ["park", "shelve"]
+skill_names = ["park", "shelve", "rename-session"]
 target_order = ["claude", "codex", "codex-second", "copilot", "opencode", "qwen", "vibe", "agy", "gemini"]
 
 [targets.claude]

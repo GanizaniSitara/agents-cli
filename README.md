@@ -195,8 +195,11 @@ console identity or exact Codex thread ID, and refuses ambiguous matches.
 An explicit PID or unique label can replace `self`. Add `--check` to resolve the
 target without changing it or opening a dialog.
 
-Shared **park** and **shelve** skills live in `skills/`. They are installed into
-each harness's skill directory; use its native skill invocation or picker.
+Shared **park**, **shelve** and **rename-session** skills live in `skills/`.
+They are installed into each harness's skill directory; use its native skill
+invocation or picker. `rename-session` uses a native saved-session rename only
+when the harness receipt confirms support; otherwise it queues a window/tab and
+watcher-row rename and reports that narrower scope.
 OpenCode slash-command adapters are in `skills/opencode-commands/`.
 
 Selecting a Windows Terminal session selects its tab before bringing the window
