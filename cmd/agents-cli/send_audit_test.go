@@ -118,6 +118,22 @@ func TestSendAuditTimeoutAndUnknownSubmission(t *testing.T) {
 	}
 }
 
+func TestSendAuditMarkSubmitted(t *testing.T) {
+	auditTestHome(t)
+	a := startSendAudit("send")
+	a.input(9, true, false, "ctrl-r")
+	if err := a.dispatch("inject"); err != nil {
+		t.Fatal(err)
+	}
+	a.markSubmitted(true)
+	a.finish(nil, false)
+	records := readAuditTest(t, sendsPath())
+	last := records[len(records)-1]
+	if last.Outcome != "submitted" || last.Submitted == nil || !*last.Submitted {
+		t.Fatalf("quiet submission was not recorded: %+v", last)
+	}
+}
+
 func TestSendAuditBlocksUnauditedDispatch(t *testing.T) {
 	auditTestHome(t)
 	path := sendsPath()

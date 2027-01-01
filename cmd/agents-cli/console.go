@@ -664,6 +664,7 @@ var namedKeys = map[string]struct {
 	"ctrl-u":    {0x55, 0x15, leftCtrlPressed},
 	"ctrl-d":    {0x44, 0x04, leftCtrlPressed},
 	"ctrl-l":    {0x4C, 0x0C, leftCtrlPressed},
+	"ctrl-r":    {0x52, 0x12, leftCtrlPressed},
 }
 
 func doKey(pid uint32, name string) error {

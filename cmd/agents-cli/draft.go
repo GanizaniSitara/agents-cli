@@ -14,6 +14,9 @@ type composerRegion struct {
 }
 
 func screenComposer(tool string, lines []string) (composerRegion, bool) {
+	if tool == "opencode" {
+		return opencodeComposer(lines)
+	}
 	if tool == "vibe" {
 		lines = withoutStaleVibeHint(lines)
 		if composer, ok := vibeComposer(lines); ok {
@@ -62,6 +65,90 @@ func screenComposer(tool string, lines []string) (composerRegion, bool) {
 	return composerRegion{}, false
 }
 
+// Qwen paints a space and zero-width cursor marker at the end of an input row
+// while CursorPrefix stops before both. Return a comparison copy without them.
+func withoutQwenCursorMarker(tool string, lines []string) []string {
+	if tool != "qwen" {
+		return lines
+	}
+	out := append([]string(nil), lines...)
+	for i := range out {
+		out[i] = strings.TrimSuffix(out[i], " \u200b")
+		out[i] = strings.TrimSuffix(out[i], "\u200b")
+	}
+	return out
+}
+
+// OpenCode's composer is a five-row frame: three input rows, a mode row and
+// a bottom border. The live input is the middle input row; the other two are
+// included in the draft check so a multiline draft is never overwritten.
+func opencodeComposer(lines []string) (composerRegion, bool) {
+	composer, _, ok := opencodeComposerFrame(lines)
+	return composer, ok
+}
+
+func opencodeComposerFrame(lines []string) (composerRegion, string, bool) {
+	tail := trimBlankTail(lines)
+	for i := len(tail) - 5; i >= 0; i-- {
+		modeIndent, mode, ok := opencodeBarRow(tail[i+3])
+		if !ok || !strings.Contains(mode, " · ") || !opencodeBottomBorder(tail[i+4], modeIndent) {
+			continue
+		}
+		topIndent, top, topOK := opencodeBarRow(tail[i])
+		inputIndent, input, inputOK := opencodeBarRow(tail[i+1])
+		bottomIndent, bottom, bottomOK := opencodeBarRow(tail[i+2])
+		if !topOK || !inputOK || !bottomOK || topIndent != modeIndent || inputIndent != modeIndent || bottomIndent != modeIndent {
+			continue
+		}
+		raw := input
+		if opencodePlaceholder(input) {
+			input = ""
+		}
+		parts := make([]string, 0, 3)
+		for _, text := range []string{top, input, bottom} {
+			if text != "" {
+				parts = append(parts, text)
+			}
+		}
+		return composerRegion{i, i + 5, strings.Join(parts, "\n")}, raw, true
+	}
+	return composerRegion{}, "", false
+}
+
+func opencodeBarRow(line string) (int, string, bool) {
+	trimmed := strings.TrimLeft(line, " ")
+	indent := len(line) - len(trimmed)
+	if !strings.HasPrefix(trimmed, "┃") {
+		return 0, "", false
+	}
+	return indent, strings.TrimSpace(strings.TrimPrefix(trimmed, "┃")), true
+}
+
+func opencodeBottomBorder(line string, indent int) bool {
+	if indent < 0 || len(line) < indent || line[:indent] != strings.Repeat(" ", indent) {
+		return false
+	}
+	row := strings.TrimPrefix(line[indent:], "╹")
+	if row == line[indent:] || !strings.Contains(row, "▀") {
+		return false
+	}
+	for _, r := range row {
+		if r != '▀' && r != ' ' {
+			return false
+		}
+	}
+	return true
+}
+
+func opencodePlaceholder(text string) bool {
+	return strings.HasPrefix(text, `Ask anything... "`) && strings.HasSuffix(text, `"`)
+}
+
+func opencodeComposerPlaceholder(lines []string) bool {
+	composer, raw, ok := opencodeComposerFrame(lines)
+	return ok && composer.draft == "" && opencodePlaceholder(raw)
+}
+
 func composerText(tool string, rows []string, framed bool) (string, bool) {
 	first := strings.TrimSpace(rows[0])
 	markers := ">›❯"
@@ -75,13 +162,18 @@ func composerText(tool string, rows []string, framed bool) (string, bool) {
 	if tool == "codex" {
 		markers = "›"
 	}
+	if tool == "qwen" {
+		markers = "*>›❯"
+	}
 	if tool == "claude" && framed {
 		markers += "!#"
 	}
 	for _, marker := range markers {
 		if strings.HasPrefix(first, string(marker)) {
 			text := strings.TrimSpace(strings.TrimPrefix(first, string(marker)))
-			if text == "Ask Codex to do anything" && marker == '›' || text == "Type your message" || strings.HasPrefix(text, "Try \"") && strings.HasSuffix(text, "\"") {
+			emptyPlaceholder := text == "Type your message" || tool == "qwen" &&
+				(text == "Type your message or @path/to/file" || text == "Type your request, or /usage")
+			if text == "Ask Codex to do anything" && marker == '›' || emptyPlaceholder || strings.HasPrefix(text, "Try \"") && strings.HasSuffix(text, "\"") {
 				text = ""
 			}
 			parts := []string{text}

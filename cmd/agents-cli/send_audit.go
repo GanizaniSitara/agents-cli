@@ -184,6 +184,17 @@ func (a *sendAudit) sent(s *Session, via string, enter, submitted bool) {
 	emit(out)
 }
 
+// markSubmitted records a verified submission without emitting a CLI receipt.
+// Console helpers must leave stdout for their own single JSON response.
+func (a *sendAudit) markSubmitted(submitted bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.finished || !a.record.Enter {
+		return
+	}
+	a.record.Submitted = &submitted
+}
+
 func (a *sendAudit) addReceipt(out map[string]interface{}) {
 	a.mu.Lock()
 	defer a.mu.Unlock()

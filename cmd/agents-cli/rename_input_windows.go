@@ -30,6 +30,9 @@ func (r watchNameReview) acceptsRenameTitle(title string) bool {
 // Check raw rows: composerText trims each line, which loses significant spaces.
 // Only join continuations at a full console edge, with prompt indentation.
 func exactRenameInput(tool string, frame *peekResult, text string, cleanup bool) bool {
+	if tool == "opencode" {
+		return exactOpenCodeRenameInput(frame, text, cleanup)
+	}
 	lines := frame.Lines
 	// Vibe renders the slash as the prompt marker in command mode.
 	// Preserve the cell count and the raw cursor evidence for cleanup.
@@ -45,6 +48,7 @@ func exactRenameInput(tool string, frame *peekResult, text string, cleanup bool)
 			}
 		}
 	}
+	lines = withoutQwenCursorMarker(tool, lines)
 	state := watchRenameState(tool, lines)
 	if tool == "vibe" && state == "prompt" {
 		state = vibeInputState(lines, true)
@@ -65,7 +69,8 @@ func exactRenameInput(tool string, frame *peekResult, text string, cleanup bool)
 	}
 	raw := lines[first]
 	prompt := strings.TrimLeft(raw, " ")
-	if !strings.HasPrefix(prompt, "❯") && !strings.HasPrefix(prompt, ">") && !strings.HasPrefix(prompt, "›") {
+	qwenPrompt := tool == "qwen" && strings.HasPrefix(prompt, "*")
+	if !strings.HasPrefix(prompt, "❯") && !strings.HasPrefix(prompt, ">") && !strings.HasPrefix(prompt, "›") && !qwenPrompt {
 		return false
 	}
 	_, size := utf8.DecodeRuneInString(prompt)
@@ -94,7 +99,11 @@ func exactRenameInput(tool string, frame *peekResult, text string, cleanup bool)
 		}
 	}
 	if cleanup {
-		return frame.CursorRow == row+1 && frame.CursorPrefix == frame.Lines[row]
+		cursorLine := frame.Lines[row]
+		if tool == "qwen" {
+			cursorLine = lines[row]
+		}
+		return frame.CursorRow == row+1 && frame.CursorPrefix == cursorLine
 	}
 	return true
 }

@@ -287,6 +287,21 @@ var pastedContentRe = regexp.MustCompile(`(?i)\[pasted (content|text)`)
 // pill. Transcript text, unknown screens and permission menus are not evidence
 // that Enter was swallowed.
 func hasUnsubmittedInput(text string, lines []string, cursorRow ...int) bool {
+	return hasUnsubmittedToolInput("other", text, lines, cursorRow...)
+}
+
+func hasUnsubmittedToolInput(tool, text string, lines []string, cursorRow ...int) bool {
+	if tool == "opencode" {
+		composer, ok := screenComposer(tool, lines)
+		if !ok || composer.draft == "" {
+			return false
+		}
+		prefix := []rune(strings.TrimSpace(strings.SplitN(text, "\n", 2)[0]))
+		if len(prefix) > 30 {
+			prefix = prefix[:30]
+		}
+		return len(prefix) > 0 && strings.Contains(composer.draft, string(prefix))
+	}
 	if len(cursorRow) > 0 {
 		row := cursorRow[0]
 		if row < 0 || row >= len(lines) {
@@ -328,6 +343,13 @@ func isSubmitted(tool, text string, lines []string, cursorRow ...int) bool {
 		}
 		return len(cursorRow) == 0 || cursorRow[0] >= composer.start && cursorRow[0] < composer.end
 	}
+	if tool == "opencode" {
+		composer, ok := screenComposer(tool, lines)
+		if !ok || composer.draft != "" {
+			return false
+		}
+		return len(cursorRow) == 0 || cursorRow[0] >= composer.start && cursorRow[0] < composer.end
+	}
 	tail := trimBlankTail(lines)
 	if len(tail) == 0 {
 		return false
@@ -335,7 +357,7 @@ func isSubmitted(tool, text string, lines []string, cursorRow ...int) bool {
 	if len(tail) > 18 {
 		tail = tail[len(tail)-18:]
 	}
-	if hasUnsubmittedInput(text, lines, cursorRow...) {
+	if hasUnsubmittedToolInput(tool, text, lines, cursorRow...) {
 		return false
 	}
 
@@ -448,7 +470,7 @@ func (v submissionVerifier) verifyWithin(s *Session, text string, timeout time.D
 		if !codexDraftMatches(text, r.Lines) {
 			return false
 		}
-	} else if !hasUnsubmittedInput(text, r.Lines, peekCursorRow(r)...) {
+	} else if !hasUnsubmittedToolInput(s.Tool, text, r.Lines, peekCursorRow(r)...) {
 		return false
 	}
 	if err := v.key(s.PID, s.Tool, "enter"); err != nil {

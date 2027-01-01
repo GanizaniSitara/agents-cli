@@ -231,7 +231,7 @@ func TestAgyRenameDecoratedTitle(t *testing.T) {
 }
 
 func TestWatchHarnessRenameCapability(t *testing.T) {
-	for _, tool := range []string{"agy", "claude", "copilot", "codex"} {
+	for _, tool := range []string{"agy", "claude", "copilot", "codex", "opencode", "qwen"} {
 		if !watchHarnessRenameSupported(tool) {
 			t.Fatal(tool)
 		}
@@ -239,7 +239,7 @@ func TestWatchHarnessRenameCapability(t *testing.T) {
 	if !watchHarnessRenameSupported("vibe") || !watchHarnessRenameConfirmed("vibe", "Probe", []string{`✓ Session renamed to "Probe".`}) {
 		t.Fatal("Vibe native rename confirmation missing")
 	}
-	for _, tool := range []string{"qwen", "other", ""} {
+	for _, tool := range []string{"gemini", "other", ""} {
 		if watchHarnessRenameSupported(tool) {
 			t.Fatal("unverified harness", tool)
 		}

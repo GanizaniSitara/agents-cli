@@ -58,7 +58,7 @@ var codexFooterWarnings = regexp.MustCompile(`^\s+⚠\s+\d+\s+warnings?(?:\s+·\
 
 func watchHarnessRenameSupported(tool string) bool {
 	switch tool {
-	case "agy", "claude", "copilot", "codex", "vibe":
+	case "agy", "claude", "copilot", "codex", "opencode", "qwen", "vibe":
 		return true
 	}
 	return false
@@ -90,6 +90,17 @@ func watchRenameComposerEmpty(tool string, lines []string) bool {
 func renameInputReady(tool string, r *peekResult) bool {
 	if renameMenu(tool, r.Lines) {
 		return false
+	}
+	if tool == "opencode" {
+		composer, ok := screenComposer(tool, r.Lines)
+		caret := strings.TrimSpace(r.CursorPrefix)
+		return ok && watchRenameComposerEmpty(tool, r.Lines) && r.CursorRow == composer.start+2 && caret == "┃"
+	}
+	if tool == "qwen" {
+		// Qwen's default and YOLO composers use > and * respectively. Other
+		// modes (shell/search) are not safe rename targets.
+		caret := strings.TrimSpace(r.CursorPrefix)
+		return watchRenameComposerEmpty(tool, r.Lines) && (caret == "" || caret == "*" || caret == ">")
 	}
 	if tool != "claude" {
 		// A harness can briefly paint typed text outside its input frame, which
@@ -155,14 +166,23 @@ func watchHarnessRenameConfirmed(tool, name string, lines []string) bool {
 		if composer, ok := screenComposer("claude", lines); ok && strings.HasPrefix(strings.TrimSpace(lines[composer.start]), "───") {
 			lines = lines[:composer.start]
 		}
+	} else if tool == "qwen" {
+		if composer, ok := screenComposer("qwen", lines); ok {
+			lines = lines[:composer.start]
+		}
 	} else if composer, ok := screenComposer("copilot", lines); ok {
 		lines = lines[:composer.start]
 	}
+	lines = withoutQwenCursorMarker(tool, lines)
 	command := ""
 	confirmed := false
 	for _, line := range lines {
 		text := strings.TrimSpace(line)
-		for _, marker := range []string{">", "❯", "›"} {
+		markers := []string{">", "❯", "›"}
+		if tool == "qwen" {
+			markers = append(markers, "*")
+		}
+		for _, marker := range markers {
 			if strings.HasPrefix(text, marker) && strings.TrimSpace(strings.TrimPrefix(text, marker)) != "" {
 				command = strings.TrimSpace(strings.TrimPrefix(text, marker))
 				confirmed = false
@@ -172,7 +192,7 @@ func watchHarnessRenameConfirmed(tool, name string, lines []string) bool {
 			continue
 		}
 		line = strings.TrimFunc(line, func(r rune) bool {
-			return unicode.IsSpace(r) || strings.ContainsRune("│║●•⎿✓✔", r)
+			return unicode.IsSpace(r) || r == '\uFE0E' || r == '\uFE0F' || strings.ContainsRune("│║●•⎿✓✔", r)
 		})
 		for _, prefix := range []string{"conversation renamed to", "session renamed to", "session renamed", "session is named", "renamed session to"} {
 			if !strings.HasPrefix(strings.ToLower(line), prefix) {
@@ -254,6 +274,9 @@ var errRenameUncertain = errors.New("Session rename submission is uncertain. Ins
 // prefix is an expected title transition, never proof of the saved name.
 func watchRenameTitleExpected(tool, before, after, name string) bool {
 	if before == after || after == name {
+		return true
+	}
+	if tool == "qwen" && strings.TrimSpace(after) == name {
 		return true
 	}
 	if tool == "agy" && after == "Antigravity CLI · "+name {
@@ -513,6 +536,8 @@ func applyRename(review watchNameReview) (result error) {
 	confirmationWait := 8 * time.Second
 	if s.Tool == "codex" {
 		confirmationWait = 2 * time.Second
+	} else if s.Tool == "opencode" {
+		confirmationWait = 12 * time.Second
 	}
 	var deadline time.Time
 	pause := func() error {
@@ -529,7 +554,21 @@ func applyRename(review watchNameReview) (result error) {
 			return nil
 		}
 	}
-	title, err := watchRenameHarness(s.Tool, review.Name, validate, read, send, pause)
+	var title string
+	if s.Tool == "opencode" {
+		audit := startSendAudit("send")
+		audit.input(len(review.Name), true, false, "ctrl-r")
+		audit.resolve(live, procs)
+		if err = audit.dispatch("inject"); err == nil {
+			title, err = watchRenameOpenCode(review.Name, validate, read, write, pause)
+		}
+		if err == nil {
+			audit.markSubmitted(true)
+		}
+		audit.finish(err, false)
+	} else {
+		title, err = watchRenameHarness(s.Tool, review.Name, validate, read, send, pause)
+	}
 	if s.Tool == "codex" && (errors.Is(err, errRenameUnconfirmed) || errors.Is(err, errRenameUncertain)) {
 		// A narrow footer and a pinned or abbreviated window title can hide
 		// the full name. Ask this same idle console for its current thread.
