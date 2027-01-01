@@ -507,7 +507,7 @@ func watchWorker(afterPID uint32, cooldowns watchCooldowns, dir string, desktopR
 				s.DraftPresent = previous.sample.DraftPresent
 				sample := previous.sample
 				sample.Session = s
-				watchApplyNameRecord(&sample, names, namingEnabled)
+				watchApplyNameRecordWithProcs(&sample, names, namingEnabled, runtimeProcesses, true)
 				batch.Samples = append(batch.Samples, sample)
 				continue
 			}
@@ -631,7 +631,7 @@ func watchWorker(afterPID uint32, cooldowns watchCooldowns, dir string, desktopR
 					sample.SuggestedName = watchSuggestName(s, r.Lines)
 				}
 			}
-			watchApplyNameRecord(&sample, names, namingEnabled)
+			watchApplyNameRecordWithProcs(&sample, names, namingEnabled, runtimeProcesses, true)
 			if s.Tool != "agy" && s.Tool != "copilot" && previous.sample.RootStarted == rootStarted.Format(time.RFC3339Nano) && previous.sample.Signature == signature && previous.sample.State == s.State && previous.sample.Started == s.Started && previous.sample.HWND == hwnd {
 				sample.Phase, sample.Reason, sample.Agents = previous.sample.Phase, previous.sample.Reason, previous.sample.Agents
 			} else {
@@ -969,11 +969,13 @@ func watchParkedSamples(dir string, owner int) map[uint32]watchSample {
 // to its console. A Terminal window's caption belongs to its active tab, so
 // only a console that owns its window can take the title from there.
 func watchParkedIdentity(saved watchSample, live Session, title string, names map[string]watchNameRecord, namingEnabled bool) watchSample {
+	captionRead := false
 	if title != "" && saved.HWND != 0 && saved.HWND == saved.ConsoleHWND {
 		saved.Title = title
+		captionRead = true
 	}
 	saved.Name, saved.FullName, saved.NameWarning = live.Name, live.FullName, live.NameWarning
-	watchApplyNameRecord(&saved, names, namingEnabled)
+	watchApplyNameRecordWithProcs(&saved, names, namingEnabled, nil, captionRead)
 	return saved
 }
 

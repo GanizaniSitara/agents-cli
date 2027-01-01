@@ -27,11 +27,52 @@ func (r watchNameReview) acceptsRenameTitle(title string) bool {
 		r.Sample.Tool == "copilot" && title == r.PreviousTitle+" - GitHub Copilot"
 }
 
+// normalizeVibeRenameRemnant removes a stale mode-rule fragment only when the
+// same cells occur at the same rune column in the rule and the caret is exactly
+// after the cleaned command. The raw cursor prefix is deliberately not rewritten.
+func normalizeVibeRenameRemnant(frame *peekResult) *peekResult {
+	if frame == nil {
+		return nil
+	}
+	lines := frame.Lines
+	for row := len(lines) - 1; row >= 1; row-- {
+		if !vibeModeRule(lines[row-1]) {
+			continue
+		}
+		prompt := strings.TrimLeft(lines[row], " ")
+		if !strings.HasPrefix(prompt, ">") && !strings.HasPrefix(prompt, "/ rename ") {
+			continue
+		}
+		input := []rune(strings.TrimRight(lines[row], " "))
+		rule := []rune(lines[row-1])
+		for column := 1; column < len(input); column++ {
+			remnant := input[column:]
+			if len(rule) < column+len(remnant) || string(rule[column:column+len(remnant)]) != string(remnant) {
+				continue
+			}
+			candidate := strings.TrimRight(string(input[:column]), " ")
+			if candidate == "" || frame.CursorRow != row+1 || frame.CursorPrefix != candidate {
+				continue
+			}
+			out := append([]string(nil), lines...)
+			out[row] = candidate
+			clone := *frame
+			clone.Lines = out
+			return &clone
+		}
+		return frame
+	}
+	return frame
+}
+
 // Check raw rows: composerText trims each line, which loses significant spaces.
 // Only join continuations at a full console edge, with prompt indentation.
 func exactRenameInput(tool string, frame *peekResult, text string, cleanup bool) bool {
 	if tool == "opencode" {
 		return exactOpenCodeRenameInput(frame, text, cleanup)
+	}
+	if tool == "vibe" {
+		frame = normalizeVibeRenameRemnant(frame)
 	}
 	lines := frame.Lines
 	// Vibe renders the slash as the prompt marker in command mode.
@@ -94,7 +135,11 @@ func exactRenameInput(tool string, frame *peekResult, text string, cleanup bool)
 	}
 	for i := row + 1; i < c.end; i++ {
 		line := strings.TrimSpace(lines[i])
-		if line != "" && !(i == c.end-1 && (agyBorder(line) || strings.HasPrefix(line, "───"))) {
+		boundary := i == c.end-1 && (agyBorder(line) || strings.HasPrefix(line, "───"))
+		if tool == "vibe" && i == c.end-1 {
+			boundary = boundary || vibeComposerBorderOrFooter(lines[i])
+		}
+		if line != "" && !boundary {
 			return false
 		}
 	}

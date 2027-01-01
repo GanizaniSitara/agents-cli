@@ -267,6 +267,8 @@ func refreshScreen(s *Session, enabled bool, read func(uint32, int) (*peekResult
 }
 
 func refreshScreenWithProcs(s *Session, procs procMap, enabled bool, read func(uint32, int) (*peekResult, error)) {
+	captionRead := false
+	defer func() { resolveVibeManualTitle(s, procs, captionRead) }()
 	if s.PollingMuted {
 		s.State = "muted"
 		return
@@ -277,6 +279,7 @@ func refreshScreenWithProcs(s *Session, procs procMap, enabled bool, read func(u
 	if r, err := read(s.PID, 0); err == nil {
 		if r.Title != "" {
 			s.Title = r.Title
+			captionRead = true
 		}
 		s.classifyScreen(r.Lines)
 		if s.Tool == "vibe" && s.AgentPID != 0 {

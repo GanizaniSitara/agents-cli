@@ -260,7 +260,7 @@ func watchRenameHarness(tool, name string, validate func() error, read func() (*
 		}
 		if watchHarnessRenameConfirmed(tool, name, after.Lines) && (submitted || !watchHarnessRenameConfirmed(tool, name, before.Lines)) {
 			if !watchRenameTitleExpected(tool, before.Title, after.Title, name) {
-				return "", errors.New("Session renamed, but the window title changed independently. Reopen Rename to review it.")
+				return "", &renameNativeConfirmedError{err: errors.New("Session renamed, but the window title changed independently. Reopen Rename to review it.")}
 			}
 			return after.Title, nil
 		}
@@ -269,6 +269,14 @@ func watchRenameHarness(tool, name string, validate func() error, read func() (*
 
 var errRenameUnconfirmed = errors.New("Session rename was not confirmed. Inspect the session before retrying; window title was not changed by agents-cli.")
 var errRenameUncertain = errors.New("Session rename submission is uncertain. Inspect the session before retrying; nothing was resent.")
+
+// renameNativeConfirmedError marks the narrow case where the harness confirmed
+// its own saved rename but the window caption changed independently. The title
+// return remains empty on every error so foreign captions never become labels.
+type renameNativeConfirmedError struct{ err error }
+
+func (e *renameNativeConfirmedError) Error() string { return e.err.Error() }
+func (e *renameNativeConfirmedError) Unwrap() error { return e.err }
 
 // Codex shortens its own Windows title separately from the footer. A clipped
 // prefix is an expected title transition, never proof of the saved name.
@@ -283,6 +291,9 @@ func watchRenameTitleExpected(tool, before, after, name string) bool {
 		return true
 	}
 	if tool == "claude" && watchComparableTitle(after) == name {
+		return true
+	}
+	if tool == "vibe" && watchRenameTitleEquivalent(tool, after, name) {
 		return true
 	}
 	if tool == "codex" {
@@ -391,6 +402,24 @@ func guardRenameSend(tool string, read func() (*peekResult, error), send func(st
 		}
 		return send(text)
 	}
+}
+
+// saveRenameLabelAfterHarness saves every verified success, including an empty
+// caption. On error it saves only the narrow native-confirmed marker case.
+func saveRenameLabelAfterHarness(review watchNameReview, renameErr error) error {
+	if renameErr != nil {
+		var confirmed *renameNativeConfirmedError
+		if !errors.As(renameErr, &confirmed) {
+			return nil
+		}
+	}
+	if review.Dir == "" {
+		return nil
+	}
+	if err := watchSaveName(review.Dir, review.Sample, watchNameRecord{Name: review.Name}); err != nil {
+		return fmt.Errorf("Session renamed; saving watcher label failed: %w", err)
+	}
+	return nil
 }
 
 func applyRename(review watchNameReview) (result error) {
@@ -603,14 +632,14 @@ func applyRename(review watchNameReview) (result error) {
 			}
 		}
 	}
+	if err == nil {
+		staged = "" // Preserve the original success path: label-save failure needs no staged cleanup.
+	}
+	if saveErr := saveRenameLabelAfterHarness(review, err); saveErr != nil {
+		return saveErr
+	}
 	if err != nil {
 		return err
-	}
-	staged = ""
-	if review.Dir != "" {
-		if err := watchSaveName(review.Dir, s, watchNameRecord{Name: review.Name}); err != nil {
-			return fmt.Errorf("Session renamed; saving watcher label failed: %w", err)
-		}
 	}
 	s.Title = title // The harness itself may already have changed its title.
 	if err := watchRenameWindow(s, review.Name); err != nil {

@@ -67,6 +67,10 @@ func watchClaudeLaunchCaption(title string) bool {
 }
 
 func watchApplyNameRecord(s *watchSample, names map[string]watchNameRecord, enabled bool) {
+	watchApplyNameRecordWithProcs(s, names, enabled, nil, true)
+}
+
+func watchApplyNameRecordWithProcs(s *watchSample, names map[string]watchNameRecord, enabled bool, processes procMap, captionRead bool) {
 	if r, ok := names[watchNameKey(*s)]; ok {
 		s.SuggestedName = ""
 		if r.Suggestion != "" && enabled && watchGenericTitle(s.Session) {
@@ -81,6 +85,10 @@ func watchApplyNameRecord(s *watchSample, names map[string]watchNameRecord, enab
 	if !enabled {
 		s.SuggestedName = ""
 	}
+	// Saved labels win when they agree with the live caption. A verified
+	// manual native title then replaces stale launch/saved labels only when
+	// it also agrees with that caption; adopted labels remain read-only.
+	resolveVibeManualTitle(&s.Session, processes, captionRead)
 }
 
 func watchNameKey(s watchSample) string {
@@ -345,8 +353,21 @@ func rebaseSettlingTitle(r *watchNameReview, live *Session, liveAgentStarted str
 	return true
 }
 
+func watchRenameTimeoutError(ctx context.Context, r watchNameReview, last error) error {
+	err := ctx.Err()
+	if err == nil {
+		return nil
+	}
+	reason := "no attempt completed"
+	if last != nil {
+		reason = last.Error()
+	}
+	return fmt.Errorf("%w; target_pid=%d tool=%s requested=%q last_retry=%q", err, r.Sample.PID, r.Sample.Tool, r.Name, reason)
+}
+
 func watchFinishRename(ctx context.Context, exe string, r watchNameReview) error {
 	input, _ := json.Marshal(r)
+	var lastErr error
 	for ctx.Err() == nil {
 		// Replacement stops retries, but must never kill a helper mid-keystroke.
 		attempt, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
@@ -378,6 +399,7 @@ func watchFinishRename(ctx context.Context, exe string, r watchNameReview) error
 				input, _ = json.Marshal(r)
 			}
 		}
+		lastErr = err
 		if !renameQueuedError(err) {
 			stage := fmt.Sprintf("target_pid=%d tool=%s requested=%q: %s", r.Sample.PID, r.Sample.Tool, r.Name, err)
 			watchRuntimeEvent(r.Dir, "name-apply-failed", stage, 0)
@@ -386,7 +408,7 @@ func watchFinishRename(ctx context.Context, exe string, r watchNameReview) error
 		for {
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				return watchRenameTimeoutError(ctx, r, lastErr)
 			case <-time.After(3 * time.Second):
 			}
 			if !watchRenameStillBusy(r) {
@@ -394,14 +416,21 @@ func watchFinishRename(ctx context.Context, exe string, r watchNameReview) error
 			}
 		}
 	}
-	return ctx.Err()
+	return watchRenameTimeoutError(ctx, r, lastErr)
+}
+
+func watchRenameTitleEquivalent(tool, live, target string) bool {
+	if tool != "claude" && tool != "vibe" {
+		return false
+	}
+	return live == target || strings.EqualFold(watchComparableTitle(live), target)
 }
 
 func watchRenameTitleMatches(tool, live, expected, target string) bool {
 	if live == expected {
 		return true
 	}
-	return tool == "claude" && (live == target || strings.EqualFold(watchComparableTitle(live), target))
+	return watchRenameTitleEquivalent(tool, live, target)
 }
 
 func watchDoRename(s watchSample, name string) error {
@@ -431,7 +460,7 @@ func watchDoRename(s watchSample, name string) error {
 		probe := s
 		probe.Title = name
 		problem := watchDoTerminalTab(probe, true)
-		if (s.Title == name || (s.Tool == "claude" && strings.EqualFold(watchComparableTitle(s.Title), name))) && problem == "" {
+		if (s.Title == name || watchRenameTitleEquivalent(s.Tool, s.Title, name)) && problem == "" {
 			return nil // The harness has already set and published this unique tab title.
 		}
 		if problem != "terminal-tab-not-found" {
@@ -445,7 +474,7 @@ func watchDoRename(s watchSample, name string) error {
 		return e
 	}
 	liveAfter := watchTerminalConsoleTitle()
-	if liveAfter != name && !(s.Tool == "claude" && strings.EqualFold(watchComparableTitle(liveAfter), name)) {
+	if liveAfter != name && !watchRenameTitleEquivalent(s.Tool, liveAfter, name) {
 		return errors.New("Console title change was not confirmed.")
 	}
 	if terminal {
@@ -457,8 +486,8 @@ func watchDoRename(s watchSample, name string) error {
 			if watchDoTerminalTab(s, true) == "" {
 				return nil
 			}
-			if s.Tool == "claude" {
-				if live := watchTerminalConsoleTitle(); live != name && strings.EqualFold(watchComparableTitle(live), name) {
+			if s.Tool == "claude" || s.Tool == "vibe" {
+				if live := watchTerminalConsoleTitle(); live != name && watchRenameTitleEquivalent(s.Tool, live, name) {
 					probe := s
 					probe.Title = live
 					if watchDoTerminalTab(probe, true) == "" {

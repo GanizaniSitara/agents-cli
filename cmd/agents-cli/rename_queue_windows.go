@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -72,6 +73,7 @@ func (q *renameQueue) enqueue(parent context.Context, exe string, r watchNameRev
 			if err == nil {
 				err = finish(job.ctx, exe, job.review)
 			}
+			contextErr := job.ctx.Err() // Capture before our own cancel makes every job look cancelled.
 			job.cancel()
 			q.mu.Lock()
 			next := q.jobs[key]
@@ -79,6 +81,10 @@ func (q *renameQueue) enqueue(parent context.Context, exe string, r watchNameRev
 				if err == nil {
 					delete(q.jobs, key)
 				} else {
+					if job.review.Dir != "" && contextErr != nil && errors.Is(err, contextErr) {
+						stage := fmt.Sprintf("target_pid=%d tool=%s requested=%q: %s", job.review.Sample.PID, job.review.Sample.Tool, job.review.Name, err)
+						watchRuntimeEvent(job.review.Dir, "name-apply-timeout", stage, 0)
+					}
 					job.failed = true
 				}
 				q.mu.Unlock()

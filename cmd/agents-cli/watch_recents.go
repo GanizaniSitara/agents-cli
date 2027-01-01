@@ -137,6 +137,53 @@ func vibeActiveSession(pid uint32, processes procMap) (string, string) {
 	return profile, bestID
 }
 
+func vibeManualTitle(profile, id string) string {
+	if len(id) != 36 || shelfUUID.FindString(id) != id || !filepath.IsAbs(profile) {
+		return ""
+	}
+	b, err := os.ReadFile(filepath.Join(profile, "logs", "session", "unified", id, "meta.json"))
+	if err != nil {
+		return ""
+	}
+	var meta struct {
+		ID          string `json:"session_id"`
+		Title       string `json:"title"`
+		TitleSource string `json:"title_source"`
+	}
+	if json.Unmarshal(b, &meta) != nil || meta.ID != id || meta.TitleSource != "manual" || !watchValidName(meta.Title) {
+		return ""
+	}
+	return meta.Title
+}
+
+func applyVibeManualTitle(s *Session, profile, id string, captionRead bool) {
+	if s == nil || s.Tool != "vibe" || s.ReadOnly || s.AgentPID == 0 {
+		return
+	}
+	title := vibeManualTitle(profile, id)
+	if title == "" {
+		return
+	}
+	if captionRead && s.Title != "" && !watchRenameTitleEquivalent("vibe", s.Title, title) {
+		return
+	}
+	name := shortSessionName(title)
+	s.Name = name
+	s.FullName = ""
+	s.NameWarning = ""
+	if name != title {
+		s.FullName = title
+	}
+}
+
+func resolveVibeManualTitle(s *Session, processes procMap, captionRead bool) {
+	if s == nil || s.Tool != "vibe" || s.ReadOnly || s.AgentPID == 0 {
+		return
+	}
+	profile, id := vibeActiveSession(s.AgentPID, processes)
+	applyVibeManualTitle(s, profile, id, captionRead)
+}
+
 func vibeRecent(pid uint32) *recentSession {
 	profile, id := vibeActiveSession(pid, nil)
 	if profile == "" || id == "" {
